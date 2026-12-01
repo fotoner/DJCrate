@@ -9,7 +9,6 @@
 - 검사 스크립트·모듈 경계 빚 목록·번역 카탈로그 → 해당 가벼운 검사. scripts/test-check.py가 시험하는 스크립트
   (check.sh·check-imports.py·ci-base.sh 등)는 그 회귀도 돈다. check.sh는 전체로도 넓힌다. 검사 스크립트 쪽 변경이
   시험 지도·선택 실행 목록뿐이면 회귀 전체 대신 실제 지도·목록 경우만 돈다(affected-real-map·safety-·optin-real).
-  check.sh·.github/**로 넓힌 실행은 그래도 회귀 전체를 돈다.
 - Sources/**·Tests/**가 바뀌면 실제 지도로 안전 시험 고르기를 확인한다(test-check.py의 affected-real-map·safety-, 몇 초).
   파일을 옮기면 지도 when이 다른 파일에 맞아 --check-map은 통과해도 안전 Suite를 못 고를 수 있다.
 - Tests/Support/<재료>/** → 그 재료 타깃을 쓰는 시험 타깃 전체.
@@ -882,11 +881,8 @@ def make_plan(files, base, index, groups, needs):
             plan.widen_to_full(f"규칙에 없는 파일 {path}이(가) 바뀌었습니다")
             plan.add(path, "모르는 파일: 전체 검사로 넓힘")
     # 안전 시험 고르기 확인: 늘 돌던 CI의 test-check.py 단계가 없어져, Swift나 지도·목록을 바꾸면 실제 지도 경우만 따로 돈다.
-    # 검사 스크립트·CI 정의(check.sh·.github/**)가 바뀌면 지도·목록 변경도 회귀 전체로 확인한다.
-    maps = any(p in MAP_FILES for p in files)
-    if maps and any(matches(p, [".github/**"]) for p in files):
-        plan.checks["scripts"] = True
-    maps = maps and not plan.checks["scripts"]
+    # 다른 검사 스크립트가 함께 바뀌어 회귀 전체가 돌면 그 안에 든다.
+    maps = any(p in MAP_FILES for p in files) and not plan.checks["scripts"]
     swift = any(p.startswith(("Sources/", "Tests/")) for p in files)
     if (swift or maps) and (ROOT / "scripts/test-check.py").exists():
         plan.checks["selection"] = True
@@ -894,6 +890,9 @@ def make_plan(files, base, index, groups, needs):
         changed = ("Swift를 바꿔 실제 지도로" if not maps else
                    ("Swift와 " if swift else "") + "시험 지도·선택 실행 목록을 바꿔 실제 지도·목록으로")
         plan.notes.append(f"{changed} 안전 시험 선택을 확인합니다(scripts/test-check.py {' '.join(plan.selection)})")
+    # 지도 묶음의 check selection으로 켰을 때도 인자 없이 회귀 전체를 부르지 않게 기본 인자를 둔다
+    if plan.checks["selection"] and not plan.selection:
+        plan.selection = list(SELECTION)
     total = sum(index.suite_count(t) for t in index.tests)
     selected = sum(index.suite_count(t) for t in plan.whole)
     selected += sum(len(s) for t, s in plan.suites.items() if t not in plan.whole)

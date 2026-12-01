@@ -36,7 +36,7 @@ paths:
 
 - **HAR-38** CI 실행 범위는 [docs/ci.md의 CI 구성](../../docs/ci.md#ci-구성)이 정본이다. 정책을 바꾸면 이 절을 고친다.
 - **HAR-39** CI의 `--changed` 비교 기준은 `scripts/ci-base.sh`가 정한다. 기준을 구할 수 없으면 전체 검사로 넓힌다. 새 브랜치, 강제 푸시, 앞 끝이 조상이 아닌 경우가 그렇다. 조용히 좁히지 않는다. 그래서 푸시 실행은 앞 실행을 취소하지 않는다. 취소하면 그 푸시의 차이를 아무도 검사하지 않는다.
-- **HAR-40** Swift나 시험 지도·선택 실행 목록을 바꾼 `--changed`의 안전 시험 선택 검사(`test-check.py affected-real-map safety-`, 지도·목록이면 `optin-real`도)를 빼지 않는다. 선택에서 빠진 회귀를 찾으면 `scripts/test-map.txt`에 줄을 더한다. 선택 검사의 범위는 [docs/ci.md의 CI 구성](../../docs/ci.md#ci-구성)에 있다.
+- **HAR-40** Swift나 시험 지도·선택 실행 목록을 바꾼 `--changed`의 안전 시험 선택 검사(`test-check.py affected-real-map safety-`, 지도·목록이면 `optin-real`도)를 빼지 않는다. 다른 검사 스크립트가 함께 바뀌어 회귀 전체가 돌면 그 안에 든다. 선택에서 빠진 회귀를 찾으면 `scripts/test-map.txt`에 줄을 더한다. 선택 검사의 범위는 [docs/ci.md의 CI 구성](../../docs/ci.md#ci-구성)에 있다.
 - **HAR-41** 시험 단계 멈춤 감시는 끄지 않는다. 기준 초는 `DJC_CHECK_STALL_SECONDS`다. 기본값은 300초다. 멈춘 실행은 종료 코드 124로 끝난다. 느린 시험이 걸리면 먼저 시험을 고친다. 고칠 수 없을 때만 값을 늘린다.
 - **HAR-42** 넓힌 `--changed`는 릴리스 앱 빌드를 뺀 전체 검사를 돈다. 릴리스 빌드는 릴리스 검사(인자 없는 `check.sh`·`--release`)의 몫이다. 이 통과 기록은 인자 없는 전체 검사를 대신하지 않는다. CI의 기준 없는 changed job도 `--coverage`를 돈다.
 

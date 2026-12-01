@@ -85,7 +85,7 @@ Swift 소스를 바꾸면 그 파일이 선언한 타입을 쓰는 Suite를 고�
 | 쓰기 커버리지 그룹 파일 | 쓰기 그룹 커버리지(80%). 코어 60%는 전체 검사·CI만 본다 |
 | 문서, `skills/**` | `scripts/check-docs.py`와 문장 규칙 |
 | 하네스: `scripts/hooks/**`, `.claude/**`, `scripts/test-harness.py`, `scripts/check-docs.py`, `scripts/check-prose.py`, `scripts/prose-*.txt`, `scripts/worker-lock.sh` | `scripts/test-harness.py`와 `scripts/check-docs.py`. 이것만 바뀌면 넓히지 않는다 |
-| 검사 스크립트: `scripts/test-check.py`, `affected-tests.py`, `test-map.txt`, `optin-suites.txt`, `check-imports.py`, `ci-base.sh`, `ci-mtimes.py`, `check.sh` | `python3 scripts/test-check.py`. `check.sh`는 전체 검사로도 넓힌다. `test-map.txt`·`optin-suites.txt`만 바뀌면 전체 대신 안전 시험 선택 검사에 `optin-real`을 더해 돈다(`check.sh`·`.github/**`로 넓힌 실행은 전체) |
+| 검사 스크립트: `scripts/test-check.py`, `affected-tests.py`, `test-map.txt`, `optin-suites.txt`, `check-imports.py`, `ci-base.sh`, `ci-mtimes.py`, `check.sh` | `python3 scripts/test-check.py`. `check.sh`는 전체 검사로도 넓힌다. `test-map.txt`·`optin-suites.txt`만 바뀌면 전체 대신 안전 시험 선택 검사에 `optin-real`을 더해 돈다 |
 | `Sources/**`, `Tests/**`(위 시험에 더해) | 안전 시험 선택 검사: `python3 scripts/test-check.py affected-real-map safety-`(몇 초) |
 
 고른 Suite가 전체의 절반을 넘어도 전체 검사로 넓힌다. 넓힐 때는 이유를 담아 `▸ 전체 검사로 넓힙니다: <이유>`를 출력한다. 넓힌 실행은 문서·훅 검사를 포함해 전체 검사와 같은 단계를 돈다. 검사 스크립트가 바뀌었으면 위 표대로 `scripts/test-check.py`도 돈다. 전체 검사만으로는 이 검사가 돌지 않는다.
@@ -510,7 +510,7 @@ DB 연결은 SQLCipher 키 유도 때문에 비싸므로, 시험은 필요한 �
 
 검사 스크립트 회귀(`scripts/test-check.py`)는 changed job에 따로 단계를 두지 않는다. 검사 스크립트가 바뀌면 `--changed`가 이 검사를 돈다. 시험 지도·선택 실행 목록만 바뀌면 아래 선택 경우만 돈다. 릴리스에서는 짧은 `release` 러너가 릴리스 빌드 뒤에 돈다.
 
-Swift가 바뀌면 `--changed`가 그 가운데 안전 시험 선택 경우(`affected-real-map`·`safety-`)만 돈다. 시험 지도·선택 실행 목록이 바뀌면 실제 목록 경우(`optin-real`)도 더한다. 이 경우는 실제 지도로 안전 Suite를 고르는지 본다. 파일을 옮기면 지도의 `when`이 다른 파일에 맞아 `--check-map`은 통과해도 안전 Suite를 놓칠 수 있다.
+Swift가 바뀌면 `--changed`가 그 가운데 안전 시험 선택 경우(`affected-real-map`·`safety-`)만 돈다. 시험 지도·선택 실행 목록이 바뀌면 실제 목록 경우(`optin-real`)도 더한다. 지도·목록 밖 검사 스크립트가 함께 바뀌면 회귀 전체만 돈다. 선택 경우는 그 안에 든다. 이 경우는 실제 지도로 안전 Suite를 고르는지 본다. 파일을 옮기면 지도의 `when`이 다른 파일에 맞아 `--check-map`은 통과해도 안전 Suite를 놓칠 수 있다.
 
 비교 기준이 없어 전체 검사로 넓힌 changed job은 이 검사 전체를 따로 돈다. 인자 없는 `scripts/check.sh`는 이 검사를 돌지 않기 때문이다.
 
