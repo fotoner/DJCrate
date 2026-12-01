@@ -322,6 +322,8 @@ struct ReflectionSaveEntryTests {
         }
 
         func stop() {
+            // 시험이 중간에 끝나도 늦게 닿은 미리 보기가 Latch에서 엔진 차례를 쥔 채 남지 않게 모두 푼다(#428)
+            for latch in latches.values { latch.release() }
             engine.stop()
             withExtendedLifetime(folder) {}
         }

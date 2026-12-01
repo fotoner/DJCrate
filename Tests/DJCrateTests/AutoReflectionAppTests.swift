@@ -136,6 +136,8 @@ struct AutoReflectionAppTests {
             return .declined
         } }
         for _ in 0..<2000 where !latch.arrived { try await Task.sleep(for: .milliseconds(5)) }
+        // 앞 쓰기가 차례를 쥔 채 기다리는 중이어야 아래 대기를 본다(풀기를 기억하는 Latch라 순서가 바뀌면 그냥 지나간다, #428)
+        try #require(latch.arrived, "앞 쓰기가 차례를 쥐고 기다린다")
         let write = try #require(store.music.write)
         let sync = Task { try await write(ITunesSyncWrite(base: Data(), source: [], selection: ITunesSyncSelection(selectedIDs: []))) }
         for _ in 0..<200 where calls.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(5)) }
@@ -174,6 +176,7 @@ struct AutoReflectionAppTests {
             return .declined
         } }
         for _ in 0..<2000 where !latch.arrived { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(latch.arrived, "앞 쓰기가 차례를 쥐고 기다린다")
         let manual: Task<Bool, Never>
         switch kind {
         case .save: manual = Task { await coordinator.write(rows: []); return false }
