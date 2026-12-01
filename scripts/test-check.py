@@ -2527,6 +2527,231 @@ def check_merge_arguments(case, arguments):
         assert not (root / "xcrun-calls.txt").exists(), "거부한 인자로 프로파일을 합침"
 
 
+# 워크플로(.github/workflows/check.yml)의 넓힌 changed 나누기 단계(#426). 단계의 run 본문을 꺼내 GitHub의 bash(-eo pipefail)로
+# 돌리거나, job 사이 연결(출력·산출물 ID·권한)을 글자로 본다. 본문은 ${{ }} 없이 환경 변수만 읽어야 꺼내 돌릴 수 있다.
+WORKFLOW = Path(__file__).resolve().parent.parent / ".github/workflows/check.yml"
+
+
+def workflow_job(name):
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"  {name}:")
+    end = next((index for index in range(start + 1, len(lines)) if re.match(r"  [A-Za-z0-9_-]+:\s*$", lines[index])),
+               len(lines))
+    return "\n".join(lines[start:end])
+
+
+def workflow_run(marker):
+    """marker 줄(앞뒤 공백 뺀 글자: '- &base-step'·'name: …')로 단계를 찾아 그 run: | 본문을 들여쓰기를 걷어 돌려준다."""
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    starts = [index for index, line in enumerate(lines) if line.strip() in (marker, "- " + marker)]
+    assert len(starts) == 1, f"워크플로에 {marker!r} 단계가 {len(starts)}개"
+    start = starts[0]
+    indent = len(lines[start]) - len(lines[start].lstrip()) + (2 if lines[start].strip().startswith("- ") else 0)
+    index = start + 1
+    while not lines[index].startswith(" " * indent + "run: |"):
+        line = lines[index]
+        assert not line.strip() or len(line) - len(line.lstrip()) >= indent, f"{marker!r} 단계에 run: | 이 없음"
+        assert not line.startswith(" " * (indent - 2) + "- "), f"{marker!r} 단계에 run: | 이 없음"
+        index += 1
+    body = []
+    for line in lines[index + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        body.append(line)
+    depth = min(len(line) - len(line.lstrip()) for line in body if line.strip())
+    script = "\n".join(line[depth:] for line in body) + "\n"
+    assert "${{" not in script, f"{marker!r} 본문이 식(${{{{ }}}})을 직접 씀. 환경 변수로 넘겨야 꺼내 시험할 수 있다"
+    return script
+
+
+def run_workflow_step(marker, env, cwd):
+    script = Path(cwd) / "step.sh"
+    script.write_text(workflow_run(marker))
+    output = Path(cwd) / "github-output.txt"
+    output.touch()
+    base_env = {key: value for key, value in os.environ.items() if not key.startswith(("GITHUB_", "RUNNER_"))}
+    result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=cwd,
+                            env={**base_env, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(cwd), **env},
+                            capture_output=True, text=True, timeout=60)
+    fields = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
+    return result, fields
+
+
+# 마지막 집계 job(빌드·테스트·커버리지): (환경, 종료코드, 출력에 있어야 할 말).
+# 러너 a가 나눈 실행은 plan·러너 b·합치기 성공과 세 job의 같은 비교 기준을 요구한다(리뷰 지적 1).
+# 러너 a가 나누지 않은 실행은 plan의 실패·취소·건너뜀이 결과를 바꾸지 않는다(리뷰 지적 3).
+GATE_OK = {"VERIFY_RESULT": "success", "PLAN_RESULT": "success", "SHARD_B_RESULT": "skipped", "MERGE_RESULT": "skipped",
+           "SHARD_A": "", "SHARD_B": "", "PLAN_BASE": "", "VERIFY_BASE": "", "SHARD_B_BASE": ""}
+GATE_SPLIT = {**GATE_OK, "SHARD_A": "a", "SHARD_B": "b", "SHARD_B_RESULT": "success", "MERGE_RESULT": "success",
+              "PLAN_BASE": "1" * 40, "VERIFY_BASE": "1" * 40, "SHARD_B_BASE": "1" * 40}
+GATE_CASES = {
+    "workflow-gate-narrow": (GATE_OK, 0, ["통과"]),
+    "workflow-gate-narrow-plan-failure": ({**GATE_OK, "PLAN_RESULT": "failure"}, 0, ["통과"]),
+    "workflow-gate-narrow-plan-cancelled": ({**GATE_OK, "PLAN_RESULT": "cancelled"}, 0, ["통과"]),
+    "workflow-gate-narrow-plan-skipped": ({**GATE_OK, "PLAN_RESULT": "skipped"}, 0, ["통과"]),
+    "workflow-gate-narrow-verify-failure": ({**GATE_OK, "VERIFY_RESULT": "failure"}, 1, ["필수 검사 결과: failure"]),
+    "workflow-gate-narrow-b-split": ({**GATE_OK, "SHARD_B": "b", "SHARD_B_RESULT": "success"}, 1, ["범위 판정이 다릅니다"]),
+    "workflow-gate-narrow-merge-ran": ({**GATE_OK, "MERGE_RESULT": "success"}, 1, ["커버리지 합치기가 돌았습니다"]),
+    "workflow-gate-split": (GATE_SPLIT, 0, ["비교 기준 일치: 111111111111", "통과"]),
+    "workflow-gate-split-no-base": ({**GATE_SPLIT, "PLAN_BASE": "", "VERIFY_BASE": "", "SHARD_B_BASE": ""}, 0,
+                                    ["비교 기준 일치: 없음", "통과"]),
+    "workflow-gate-split-plan-failure": ({**GATE_SPLIT, "PLAN_RESULT": "failure"}, 1, ["넓힘 판정(plan) 결과: failure"]),
+    "workflow-gate-split-plan-skipped": ({**GATE_SPLIT, "PLAN_RESULT": "skipped"}, 1, ["넓힘 판정(plan) 결과: skipped"]),
+    "workflow-gate-split-base-moved": ({**GATE_SPLIT, "VERIFY_BASE": "2" * 40}, 1, ["비교 기준", "222222222222", "111111111111"]),
+    "workflow-gate-split-b-base-moved": ({**GATE_SPLIT, "SHARD_B_BASE": "2" * 40}, 1, ["비교 기준", "222222222222"]),
+    "workflow-gate-split-a-no-base": ({**GATE_SPLIT, "VERIFY_BASE": ""}, 1, ["비교 기준", "없음"]),
+    "workflow-gate-split-b-failure": ({**GATE_SPLIT, "SHARD_B_RESULT": "failure"}, 1, ["러너 b"]),
+    "workflow-gate-split-b-narrow": ({**GATE_SPLIT, "SHARD_B": ""}, 1, ["러너 b"]),
+    "workflow-gate-split-merge-skipped": ({**GATE_SPLIT, "MERGE_RESULT": "skipped"}, 1, ["커버리지 합치기 결과: skipped"]),
+}
+
+
+def check_gate(case, env, expected, words):
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-gate-") as directory:
+        result, _ = run_workflow_step("name: 모든 필수 검사 성공 확인", env, directory)
+        text = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{text}"
+        for word in words:
+            assert word in text, f"출력에 {word!r} 없음\n{text}"
+
+
+# 비교 기준 단계(- &base-step): 러너 b(FROM_PLAN=true)는 plan이 구한 기준을 그대로 쓰고 scripts/ci-base.sh를 다시 부르지 않는다.
+# 러너 a·plan은 지금처럼 ci-base.sh로 구한다. (환경, 종료코드, 기대 기준 이름(A·B·빈 값), ci-base.sh를 불렀는지, 출력에 있어야 할 말)
+BASE_STEP_CASES = {
+    "workflow-base-own": ({}, 0, "B", True, []),
+    "workflow-base-from-plan": ({"FROM_PLAN": "true", "PLANNED_BASE": "A", "PLANNED_REASON": ""}, 0, "A", False,
+                                ["plan이 구한 비교 기준"]),
+    "workflow-base-from-plan-none": ({"FROM_PLAN": "true", "PLANNED_BASE": "", "PLANNED_REASON": "새 브랜치라 앞 끝이 없습니다"},
+                                     0, "", False, ["새 브랜치라 앞 끝이 없습니다", "전체 검사로 넓힙니다"]),
+    "workflow-base-from-plan-missing": ({"FROM_PLAN": "true", "PLANNED_BASE": "1234567890abcdef1234567890abcdef12345678",
+                                         "PLANNED_REASON": ""}, 1, None, False, ["받은 기록에 없습니다"]),
+    "workflow-base-from-plan-empty": ({"FROM_PLAN": "true", "PLANNED_BASE": "", "PLANNED_REASON": ""}, 1, None, False,
+                                      ["plan의 비교 기준을 받지 못했습니다"]),
+}
+
+
+def check_base_step(case, env, expected, want, own, words):
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-base-") as directory:
+        root = Path(directory)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+
+        def run(*arguments):
+            return subprocess.run(git + list(arguments), cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+        run("init", "-q", "-b", "dev")
+        shas = {}
+        for name in ("A", "B"):
+            (root / f"{name}.txt").write_text(name)
+            run("add", "-A")
+            run("commit", "-qm", name)
+            shas[name] = run("rev-parse", "HEAD")
+        (root / "scripts").mkdir()
+        # 가짜 ci-base.sh: 부르면 표시를 남기고 B를 기준으로 낸다(plan 뒤 대상 브랜치가 움직여 기준이 달라진 경우)
+        (root / "scripts/ci-base.sh").write_text(f"#!/bin/bash\ntouch ci-base-called\nprintf 'base=%s\\nreason=\\n' {shas['B']}\n")
+        (root / "scripts/ci-base.sh").chmod(0o755)
+        (root / "scripts/affected-tests.py").write_text('print(\'{"scope": "full"}\')\n')
+        values = {key: shas.get(value, value) for key, value in env.items()}
+        result, fields = run_workflow_step("- &base-step", {"EVENT": "pull_request", "BASE_REF": "dev", **values}, root)
+        text = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{text}"
+        assert (root / "ci-base-called").exists() == own, f"ci-base.sh 호출 {not own}, 기대값 {own}\n{text}"
+        if want is not None:
+            assert fields.get("base") == shas.get(want, ""), f"기준 {fields.get('base')!r}, 기대값 {shas.get(want, '')!r}\n{text}"
+            assert fields.get("scope") == "full", f"범위 {fields.get('scope')!r}\n{text}"
+        for word in words:
+            assert word in text, f"출력에 {word!r} 없음\n{text}"
+
+
+# 도구 체인 대조(리뷰 지적 5): 러너마다 프로파일 옆에 캐시 키의 도구 체인 지문을 남기고(- &shard-toolchain-step),
+# 합치기 job은 러너 a·b와 자기 지문이 모두 같아야 합친다. (러너 a 지문, 러너 b 지문, 합치기 지문, 종료코드, 출력에 있어야 할 말)
+TOOLCHAIN_CASES = {
+    "workflow-toolchain-same": ("k1", "k1", "k1", 0, ["도구 체인 일치: 러너 a·b·합치기 k1"]),
+    "workflow-toolchain-shards-differ": ("k1", "k2", "k1", 1, ["러너 a와 b의 도구 체인", "k2"]),
+    "workflow-toolchain-merge-differs": ("k1", "k1", "k3", 1, ["합치기 job의 도구 체인", "k3"]),
+    "workflow-toolchain-missing-b": ("k1", None, "k1", 1, ["coverage-shard-b.toolchain", "0개"]),
+    "workflow-toolchain-empty-a": ("", "k1", "k1", 1, ["러너 a의 도구 체인 기록이 비었습니다"]),
+}
+
+
+def check_toolchain(case, key_a, key_b, merge_key, expected, words):
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-toolchain-") as directory:
+        root = Path(directory)
+        shards = root / "coverage-shards"
+        for shard, key in (("a", key_a), ("b", key_b)):
+            if key is None:
+                continue
+            # 러너의 기록 단계를 그대로 돌려 남긴 파일을, artifact 이름 폴더 아래로 받은 모양처럼 옮긴다
+            logs = root / f"logs-{shard}"
+            result, _ = run_workflow_step("- &shard-toolchain-step",
+                                          {"SHARD": shard, "TOOLCHAIN_KEY": key, "DJC_CHECK_LOG_ROOT": str(logs)}, root)
+            assert result.returncode == 0, f"러너 {shard} 기록 단계 종료코드 {result.returncode}\n{result.stdout}{result.stderr}"
+            written = list(logs.rglob("*.toolchain"))
+            assert [path.name for path in written] == [f"coverage-shard-{shard}.toolchain"], f"기록 파일: {written}"
+            target = shards / f"coverage-shard-{shard}-9-1"
+            target.mkdir(parents=True)
+            written[0].rename(target / written[0].name)
+        shards.mkdir(exist_ok=True)
+        result, _ = run_workflow_step("name: 도구 체인 대조", {"MERGE_TOOLCHAIN": merge_key}, root)
+        text = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{text}"
+        for word in words:
+            assert word in text, f"출력에 {word!r} 없음\n{text}"
+
+
+# 넘겨받은 산출물 ID 확인(리뷰 지적 2): 합치기 job은 러너가 job 출력으로 넘긴 artifact ID로만 받는다.
+# 실패한 job만 다시 돌리면 다시 돌지 않은 job의 출력(ID)은 앞 시도 그대로라, 그 시도의 산출물을 정확히 받는다.
+ARTIFACT_OK = {"PROFILE_A": "101", "BUNDLES_A": "102", "ATTEMPT_A": "1", "PROFILE_B": "203", "ATTEMPT_B": "2", "RUN_ATTEMPT": "2"}
+ARTIFACT_CASES = {
+    "workflow-artifacts-ok": (ARTIFACT_OK, 0, ["러너 a 프로파일 101·번들 102(시도 1)", "러너 b 프로파일 203(시도 2)", "이번 시도 2"]),
+    "workflow-artifacts-missing-b": ({**ARTIFACT_OK, "PROFILE_B": ""}, 1, ["러너 b 프로파일"]),
+    "workflow-artifacts-missing-bundles": ({**ARTIFACT_OK, "BUNDLES_A": ""}, 1, ["러너 a 시험 번들"]),
+    "workflow-artifacts-not-number": ({**ARTIFACT_OK, "PROFILE_A": "12,13"}, 1, ["러너 a 프로파일"]),
+}
+
+
+def check_artifacts(case, env, expected, words):
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-artifacts-") as directory:
+        result, _ = run_workflow_step("name: 넘겨받은 산출물 확인", env, directory)
+        text = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{text}"
+        for word in words:
+            assert word in text, f"출력에 {word!r} 없음\n{text}"
+
+
+# job 사이 연결: (job, 있어야 할 글자, 없어야 할 글자)
+WORKFLOW_WIRING = {
+    # 러너 a는 아무것도 기다리지 않고, 실제로 쓴 기준과 넘긴 산출물 ID를 출력한다
+    "verify": (["base: ${{ steps.base.outputs.base }}", "profile-artifact: ${{ steps.shard-profile.outputs.artifact-id }}",
+                "bundles-artifact: ${{ steps.shard-bundles.outputs.artifact-id }}", "run-attempt: ${{ github.run_attempt }}",
+                "- &shard-toolchain-step"], ["needs:"]),
+    "plan": (["base: ${{ steps.base.outputs.base }}", "reason: ${{ steps.base.outputs.reason }}"], []),
+    # 러너 b는 plan의 기준을 받아 쓴다
+    "verify-b": (["needs: plan", "FROM_PLAN: 'true'", "PLANNED_BASE: ${{ needs.plan.outputs.base }}",
+                  "PLANNED_REASON: ${{ needs.plan.outputs.reason }}", "base: ${{ steps.base.outputs.base }}",
+                  "profile-artifact: ${{ steps.shard-profile.outputs.artifact-id }}", "run-attempt: ${{ github.run_attempt }}",
+                  "- *shard-toolchain-step"], []),
+    # 합치기는 ID로만 받는다. 이름에 붙은 시도 번호(github.run_attempt)로 찾지 않는다
+    "coverage-merge": (["actions: read", "artifact-ids: ${{ needs.verify.outputs.profile-artifact }},${{ needs.verify-b.outputs.profile-artifact }}",
+                        "artifact-ids: ${{ needs.verify.outputs.bundles-artifact }}", "merge-multiple: true",
+                        "github-token: ${{ github.token }}", "MERGE_TOOLCHAIN: ${{ steps.toolchain.outputs.cache-key }}"],
+                       ["pattern:", "name: coverage-shard-", "name: coverage-bundles-"]),
+    "check": (["PLAN_BASE: ${{ needs.plan.outputs.base }}", "VERIFY_BASE: ${{ needs.verify.outputs.base }}",
+               "SHARD_B_BASE: ${{ needs.verify-b.outputs.base }}"], []),
+}
+
+
+def check_workflow_wiring():
+    for job, (present, absent) in WORKFLOW_WIRING.items():
+        text = workflow_job(job)
+        for word in present:
+            assert word in text, f"{job} job에 {word!r} 없음"
+        for word in absent:
+            assert word not in text, f"{job} job에 {word!r} 있음"
+    # 프로파일 artifact는 도구 체인 기록도 함께 넘긴다
+    step = WORKFLOW.read_text(encoding="utf-8").split("- &shard-coverage-step", 1)[1].split("\n      - ", 1)[0]
+    assert "coverage-shard-*.toolchain" in step, "러너 프로파일 artifact에 도구 체인 기록이 없음"
+
+
 # 인자로 경우 이름의 일부를 주면 그것만 돈다(예: scripts/test-check.py affected changed). 인자가 없으면 전부.
 ONLY = sys.argv[1:]
 
@@ -2564,6 +2789,11 @@ runs += [(case, check_shard, (case, *arguments)) for case, arguments in SHARD_CA
 runs += [("shard-no-reuse", check_shard_no_reuse, ())]
 runs += [(case, check_merge, (case, *arguments)) for case, arguments in MERGE_CASES.items()]
 runs += [(case, check_merge_arguments, (case, arguments)) for case, arguments in MERGE_ARGUMENT_CASES.items()]
+runs += [(case, check_gate, (case, *arguments)) for case, arguments in GATE_CASES.items()]
+runs += [(case, check_base_step, (case, *arguments)) for case, arguments in BASE_STEP_CASES.items()]
+runs += [(case, check_toolchain, (case, *arguments)) for case, arguments in TOOLCHAIN_CASES.items()]
+runs += [(case, check_artifacts, (case, *arguments)) for case, arguments in ARTIFACT_CASES.items()]
+runs += [("workflow-wiring", check_workflow_wiring, ())]
 runs += [(case, check_bundles, (case, *arguments)) for case, arguments in BUNDLE_CASES.items()]
 runs += [("bundles-quick-fresh", check_bundles_quick, ())]
 runs += [(case, check_optin_check, (case, *arguments)) for case, arguments in OPTIN_CHECK_CASES.items()]
