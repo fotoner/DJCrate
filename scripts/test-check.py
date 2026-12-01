@@ -350,6 +350,19 @@ esac
 exit 0
 ''')
     (root / "bin/xcrun").write_text(r'''#!/bin/sh
+echo "$*" >> xcrun-calls.txt
+# llvm-profdata merge(나눈 실행의 커버리지 합치기): 받은 프로파일 이름을 -o 파일에 적는다.
+if [ "$1" = llvm-profdata ]; then
+    [ "$CASE" = profdata-fail ] && exit 35
+    out="" inputs=""
+    shift 2
+    while [ $# -gt 0 ]; do
+        case "$1" in -o) out=$2; shift ;; -sparse) ;; *) inputs="$inputs $(cat "$1")" ;; esac
+        shift
+    done
+    echo "합친 프로파일:$inputs" > "$out"
+    exit 0
+fi
 [ "$CASE" = coverage-fail ] && exit 27
 [ "$CASE" = empty-coverage ] && exit 0
 if [ "$CASE" = low-coverage ]; then missed=99; else missed=5; fi
@@ -1098,7 +1111,7 @@ AFFECTED_CASES = {
     "affected-map-and-optin": (["scripts/test-map.txt", "scripts/optin-suites.txt"], "none", [], [], [], ["selection"], "optin-real"),
     "affected-map-and-swift": (["scripts/test-map.txt", "Tests/DJCDomainTests/FooTests.swift"], "tests",
                                ["DJCDomainTests.FooTests"], [], ["DJCDomainTests"], ["imports", "selection"], "optin-real"),
-    "affected-map-github": ([".github/workflows/check.yml", "scripts/test-map.txt"], "full", [], [], [], [], ".github"),
+    "affected-map-github": ([".github/pull_request_template.md", "scripts/test-map.txt"], "full", [], [], [], [], ".github"),
     "affected-map-with-script": (["scripts/test-map.txt", "scripts/optin-suites.txt", "scripts/ci-base.sh"], "none",
                                  [], [], [], ["scripts"], "test-check.py"),
     "affected-imports-only": (["scripts/import-debt.txt"], "none", [], [], [], ["imports"], "모듈 경계"),
@@ -1157,9 +1170,10 @@ def check_affected(case, files, scope, suites, whole, targets, checks, reason):
                     if "selection" in checks else [])
             assert plan["selection"] == want, f"선택 검사 인자 {plan['selection']}, 기대값 {want}"
         # check.sh를 바꾸면 전체로 넓히면서 검사 스크립트 회귀도 돈다(전체 검사만으로는 test-check.py가 돌지 않는다).
-        if case == "affected-check-script-widens":
+        # check.yml은 test-check.py의 workflow- 경우가 시험하므로 바뀌면 회귀 전체도 돈다(#426)
+        if case in ("affected-check-script-widens", "affected-github-widens"):
             assert plan["checks"]["scripts"], f"check.sh로 넓혔는데 검사 스크립트 회귀를 켜지 않음: {enabled}"
-        # .github/**는 검사 스크립트가 아니므로 지도와 함께 바뀌어도 넓힌 실행에서 선택 검사만 돈다(#420)
+        # 시험하지 않는 .github 파일은 검사 스크립트가 아니므로 지도와 함께 바뀌어도 넓힌 실행에서 선택 검사만 돈다(#420)
         if case == "affected-map-github":
             assert not plan["checks"]["scripts"] and plan["selection"] == ["affected-real-map", "safety-", "optin-real"], \
                 f"지도와 .github만 바뀌었는데 선택 검사가 아님: {enabled} {plan['selection']}"
@@ -1915,14 +1929,16 @@ CHANGED_CASES = {
                                    ["통과: full", RELEASE_LATER]),
     "changed-widen-scripts": (["--changed"], ["Package.swift", "scripts/test-map.txt"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
                               ["전체 검사로 넓힙니다", "안전 시험 선택", "check-docs.py 합성 출력", "통과: full"]),
-    # .github/**로 넓혀도 검사 스크립트 쪽 변경이 지도뿐이면 선택 검사만 돈다. check.sh로 넓히면 회귀 전체가 돈다
-    "changed-widen-github-map": (["--changed"], [".github/workflows/check.yml", "scripts/test-map.txt"], "ok", 0,
+    # 시험하지 않는 .github 파일로 넓혀도 검사 스크립트 쪽 변경이 지도뿐이면 선택 검사만 돈다. check.sh·check.yml로 넓히면 회귀 전체가 돈다
+    "changed-widen-github-map": (["--changed"], [".github/pull_request_template.md", "scripts/test-map.txt"], "ok", 0,
                                  [DEBUG, TRANSLATIONS, TEST], ["전체 검사로 넓힙니다", "안전 시험 선택", "통과: full"]),
     "changed-widen-check-script-map": (["--changed"], ["scripts/check.sh", "scripts/test-map.txt"], "ok", 0,
                                        [DEBUG, TRANSLATIONS, TEST],
                                        ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: full"]),
     "changed-widen-check-script": (["--changed"], ["scripts/check.sh"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
                                    ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: full"]),
+    "changed-widen-workflow": (["--changed"], [".github/workflows/check.yml"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
+                               ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: full"]),
     "changed-imports-script": (["--changed"], ["scripts/check-imports.py"], "ok", 0, [],
                                ["모듈 경계 규칙: 위반 0개", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: changed"]),
     "changed-selection": (["--changed"], ["Tests/DJCDomainTests/FooTests.swift"], "ok", 0,
@@ -1973,7 +1989,7 @@ CHANGED_SCRIPT_CALLS = {
     "changed-scripts": [SELECTION + " optin-real"], "changed-optin-only": [SELECTION + " optin-real"],
     "changed-map-and-optin": [SELECTION + " optin-real"], "changed-widen-scripts": [SELECTION + " optin-real"],
     "changed-selection": [SELECTION], "changed-widen-selection": [SELECTION],
-    "changed-map-with-script": [""], "changed-widen-github-map": [SELECTION + " optin-real"], "changed-widen-check-script": [""],
+    "changed-map-with-script": [""], "changed-widen-github-map": [SELECTION + " optin-real"], "changed-widen-check-script": [""], "changed-widen-workflow": [""],
     "changed-widen-check-script-map": [""], "changed-imports-script": [""],
 }
 
@@ -2319,6 +2335,729 @@ def check_ci_mtimes(case):
         assert f"되돌림 {len(same) + 1}개" in out, f"되돌린 수를 알리지 않음: {out}"
 
 
+# 넓힌 실행을 두 러너로 나누기(#426): --shard a는 RekordboxKitTests·번역·검사 스크립트 회귀, --shard b는 나머지 시험과
+# 모듈 경계·문서·훅·시험 지도 검사를 돈다. 두 러너 모두 모든 시험 번들을 빌드하고(HAR-44) 커버리지 목표는 판정하지 않고
+# 이번 시험의 프로파일을 남긴다. 목표는 --merge-coverage가 두 프로파일을 llvm-profdata로 합쳐 전체 검사와 같은 판정으로 본다.
+SHARD_A_TEST = TEST + r" --filter ^RekordboxKitTests\."
+SHARD_B_TEST = TEST + r" --skip ^RekordboxKitTests\."
+# (인자, 바뀐 파일, 가짜 명령 동작, 종료코드, swift 호출, 출력에 있어야 할 말, 없어야 할 말, test-check.py 인자 또는 None)
+SHARD_CASES = {
+    "shard-coverage-a": (["--coverage", "--shard", "a"], [], "ok", 0, [DEBUG, TRANSLATIONS, SHARD_A_TEST],
+                         ["러너 a 프로파일", "✔ 통과: coverage · 러너 a"],
+                         ["모듈 경계 규칙: 위반 0개", "check-docs.py 합성 출력", "시험 지도 검사", "목표 80%", "목표 60%"], None),
+    "shard-coverage-b": (["--coverage", "--shard", "b"], [], "ok", 0, [DEBUG, SHARD_B_TEST],
+                         ["러너 b 프로파일", "모듈 경계 규칙: 위반 0개", "check-docs.py 합성 출력", "시험 지도 검사"],
+                         ["번역(", "목표 80%", "목표 60%"], None),
+    # 기준이 있어도 check.sh가 바뀌어 넓힌 실행: 검사 스크립트 회귀는 러너 a가 돈다
+    "shard-changed-a": (["--changed", "--base", "abc123", "--shard", "a"], ["scripts/check.sh"], "ok", 0,
+                        [DEBUG, TRANSLATIONS, SHARD_A_TEST],
+                        ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", RELEASE_LATER, "changed → full · 러너 a"],
+                        ["모듈 경계 규칙: 위반 0개", "check-docs.py 합성 출력", "목표 80%"], [""]),
+    "shard-changed-b": (["--changed", "--base", "abc123", "--shard", "b"], ["scripts/check.sh"], "ok", 0, [DEBUG, SHARD_B_TEST],
+                        ["전체 검사로 넓힙니다", "모듈 경계 규칙: 위반 0개", "check-prose.py 합성 출력", "changed → full · 러너 b"],
+                        ["번역(", "목표 80%"], []),
+    "shard-changed-selection-a": (["--changed", "--shard", "a"], ["Package.swift", "Tests/DJCDomainTests/FooTests.swift"], "ok", 0,
+                                  [DEBUG, TRANSLATIONS, SHARD_A_TEST], ["전체 검사로 넓힙니다", "안전 시험 선택"],
+                                  ["check-docs.py 합성 출력"], [SELECTION]),
+    "shard-changed-selection-b": (["--changed", "--shard", "b"], ["Package.swift", "Tests/DJCDomainTests/FooTests.swift"], "ok", 0,
+                                  [DEBUG, SHARD_B_TEST], ["전체 검사로 넓힙니다", "check-docs.py 합성 출력"], [], []),
+    # 넓히지 않은 --changed는 나누지 않는다(워크플로의 넓힘 판정과 어긋나면 조용히 좁히지 않고 멈춘다)
+    "shard-changed-narrow": (["--changed", "--shard", "a"], ["Tests/DJCDomainTests/FooTests.swift"], "ok", 2, [],
+                             ["--shard는 전체로 넓힌 실행에만"], [], None),
+    "shard-test-fail": (["--coverage", "--shard", "a"], [], "test-fail", 26, [DEBUG, TRANSLATIONS, SHARD_A_TEST],
+                        ["실패한_시험", "✘ 실패: coverage · 러너 a"], ["러너 a 프로파일"], None),
+    "shard-zero-tests": (["--coverage", "--shard", "b"], [], "zero-tests", 1, [DEBUG, SHARD_B_TEST],
+                         ["실제로 완료한 시험이 없습니다"], ["러너 b 프로파일"], None),
+    "shard-stale-profile": (["--coverage", "--shard", "a"], [], "stale-profile", 1, [DEBUG, TRANSLATIONS, SHARD_A_TEST],
+                            ["커버리지 프로파일이 없습니다"], [], None),
+    "shard-bad-value": (["--coverage", "--shard", "c"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-missing-value": (["--coverage", "--shard"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-alone": (["--shard", "a"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-twice": (["--coverage", "--shard", "a", "--shard", "b"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-quick": (["--quick", "--filter", "SampleTests", "--shard", "a"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-release": (["--release", "--shard", "a"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-stress": (["--stress", "--shard", "b"], [], "ok", 2, [], ["--shard"], [], None),
+}
+
+
+def check_shard(case, arguments, changed, mode, expected, expected_calls, notes, absent, script_calls):
+    with tempfile.TemporaryDirectory(prefix="djc-check-shard-") as directory:
+        root = Path(directory)
+        prepare(root)
+        make_synthetic_repo(root)
+        if script_calls is not None:
+            (root / "scripts/test-check.py").write_text(
+                "import json, sys\nopen('script-calls.txt', 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "print('검사 스크립트 회귀: 1개 중 1개 통과')\n")
+        env = check_env(root, mode, **({"CHANGED": "\n".join(changed)} if changed else {}))
+        result = run_check(root, env, *arguments)
+        output = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{output}"
+        assert swift_calls(root) == expected_calls, f"검사 범위 불일치: {swift_calls(root)}\n{output}"
+        for note in notes:
+            assert note in output, f"출력에 {note!r} 없음\n{output}"
+        for word in absent:
+            assert word not in output, f"출력에 {word!r}가 있음\n{output}"
+        assert not (root / "xcrun-calls.txt").exists(), "러너 하나의 프로파일로 커버리지를 보고함(목표는 합치기가 본다)"
+        if expected == 2:
+            assert not list((root / ".build/check-logs").glob("run.*/coverage-shard-*")), "거부한 인자로 프로파일을 남김"
+            return
+        if script_calls is not None:
+            lines = (root / "script-calls.txt").read_text().splitlines() if (root / "script-calls.txt").exists() else []
+            want = [expected.split() for expected in script_calls]
+            assert [json.loads(line) for line in lines] == want, f"test-check.py 인자: {lines}, 기대값 {want}"
+        run, = (root / ".build/check-logs").glob("run.*")
+        shard = arguments[arguments.index("--shard") + 1]
+        assert (run / "exit-code.txt").read_text().strip() == str(expected), "종료코드 보존 누락"
+        assert f"shard={shard}" in (run / "run-info.txt").read_text(), "run-info에 러너를 남기지 않음"
+        kept = run / f"coverage-shard-{shard}.profdata"
+        if expected == 0:
+            # 이번 시험이 만든 프로파일(가짜 swift test가 쓴 내용)을 그대로 남긴다
+            assert kept.exists() and kept.read_text() == "합성 프로파일", f"러너 {shard}가 이번 시험의 프로파일을 남기지 않음"
+        else:
+            assert not kept.exists(), "실패한 러너가 프로파일을 남김"
+        # 안전 장치: 임시 DJC_HOME·DJC_REKORDBOX_DIR, 키 유도 장치 표지
+        if (root / "env.txt").exists():
+            values = {part for line in (root / "env.txt").read_text().splitlines() for part in line.split("\t")}
+            assert all(value.startswith(str(run.resolve())) for value in values), f"임시 DJC_HOME·DJC_REKORDBOX_DIR을 주지 않음: {values}"
+        marker = (root / "kdf-env.txt").read_text().splitlines() if (root / "kdf-env.txt").exists() else []
+        assert marker == ["1"] * len(marker), f"나눈 실행의 시험이 키 유도 장치 표지를 받지 않음: {marker}"
+        # 나눈 실행 하나는 전체 검사가 아니다: 통과 기록을 남기지 않는다(다음 --changed·전체 검사가 재사용하면 안 된다)
+        assert not (root / ".build/check-logs/last-pass").exists(), "러너 하나의 통과를 통과 기록으로 남김"
+        stages = [line.split("\t")[0] for line in (run / "timings.tsv").read_text().splitlines()[1:]]
+        light = {"모듈 경계 규칙(import·핵심부 API·빚 목록)", "문서 검사(check-docs)", "훅 검사(test-harness)", "시험 지도 검사(test-map)"}
+        assert shard == "a" or not any(s.startswith(("검사 스크립트 회귀", "안전 시험 선택")) for s in stages), \
+            f"러너 b가 검사 스크립트 회귀·선택 검사를 돎: {stages}"
+        if shard == "a":
+            assert not light & set(stages), f"러너 a가 가벼운 검사를 돎: {stages}"
+        elif expected == 0:
+            assert light <= set(stages), f"러너 b가 가벼운 검사를 빠뜨림: {stages}"
+
+
+def check_shard_no_reuse():
+    """같은 작업 트리의 전체 통과가 있어도 러너는 다시 돈다(그 러너의 프로파일이 있어야 합친다)."""
+    with tempfile.TemporaryDirectory(prefix="djc-check-shard-") as directory:
+        root = Path(directory)
+        prepare(root)
+        make_synthetic_repo(root)
+        env = check_env(root)
+        full = run_check(root, env, "--coverage")
+        assert full.returncode == 0 and (root / ".build/check-logs/last-pass").exists(), full.stdout
+        before = len(swift_calls(root))
+        for _ in range(2):
+            again = run_check(root, env, "--coverage", "--shard", "b")
+            assert again.returncode == 0 and "재사용:" not in again.stdout, "러너를 통과 기록으로 건너뜀\n" + again.stdout
+        assert len(swift_calls(root)) == before + 4, f"러너를 다시 돌리지 않음: {swift_calls(root)}"
+        assert len(list((root / ".build/check-logs").glob("run.*/coverage-shard-b.profdata"))) == 2, "러너 프로파일을 남기지 않음"
+
+
+# --merge-coverage <폴더>: 폴더 아래 두 러너의 프로파일(coverage-shard-a·b.profdata)을 llvm-profdata merge로 합쳐 $PROF에 두고
+# 전체 검사와 같은 커버리지 보고·목표(쓰기 80%·코어 60%)를 본다. 시험 번들은 작업 트리의 .build에 있어야 한다(CI는 러너 a의 것을 받는다).
+PROFILE = ".build/out/Products/Debug/codecov/default.profdata"
+# (러너별 프로파일: 상대 경로 → 내용, 가짜 명령 동작, 종료코드, 출력에 있어야 할 말)
+MERGE_CASES = {
+    "merge-coverage-ok": ({"a/coverage-shard-a.profdata": "A", "b/run.x/coverage-shard-b.profdata": "B"}, "ok", 0,
+                          ["✔ 쓰기", "(파일 66개,", "목표 80%", "목표 60%", "✔ 통과: merge"]),
+    "merge-coverage-low": ({"a/coverage-shard-a.profdata": "A", "b/coverage-shard-b.profdata": "B"}, "low-coverage", 1, ["✘ 쓰기"]),
+    "merge-coverage-missing-write-file": ({"a/coverage-shard-a.profdata": "A", "b/coverage-shard-b.profdata": "B"},
+                                          "missing-write-file", 1, ["쓰기 그룹에 UsbWriter.swift가 없습니다"]),
+    "merge-coverage-profdata-fail": ({"a/coverage-shard-a.profdata": "A", "b/coverage-shard-b.profdata": "B"}, "profdata-fail", 35,
+                                     ["✘ 커버리지 합치기"]),
+    "merge-coverage-missing-b": ({"a/coverage-shard-a.profdata": "A"}, "ok", 1, ["coverage-shard-b.profdata", "0개"]),
+    "merge-coverage-two-a": ({"a/coverage-shard-a.profdata": "A", "a2/coverage-shard-a.profdata": "A",
+                              "b/coverage-shard-b.profdata": "B"}, "ok", 1, ["coverage-shard-a.profdata", "2개"]),
+    "merge-coverage-no-bundles": ({"a/coverage-shard-a.profdata": "A", "b/coverage-shard-b.profdata": "B"}, "ok", 1,
+                                  ["커버리지를 읽을 시험 번들이 없습니다"]),
+}
+
+
+def check_merge(case, profiles, mode, expected, notes):
+    with tempfile.TemporaryDirectory(prefix="djc-check-merge-") as directory:
+        root = Path(directory)
+        prepare(root)
+        if case == "merge-coverage-no-bundles":
+            for bundle in (root / ".build/out/Products/Debug").glob("*Tests.xctest"):
+                shutil.rmtree(bundle)
+        for relative, content in profiles.items():
+            (root / "shards" / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / "shards" / relative).write_text(content)
+        result = run_check(root, check_env(root, mode), "--merge-coverage", str(root / "shards"))
+        output = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{output}"
+        for note in notes:
+            assert note in output, f"출력에 {note!r} 없음\n{output}"
+        assert not swift_calls(root), f"합치기가 빌드·시험을 부름: {swift_calls(root)}"
+        assert not (root / ".build/check-logs/last-pass").exists(), "합치기를 통과 기록으로 남김"
+        run, = (root / ".build/check-logs").glob("run.*")
+        assert (run / "exit-code.txt").read_text().strip() == str(expected), "종료코드 보존 누락"
+        calls = (root / "xcrun-calls.txt").read_text().splitlines() if (root / "xcrun-calls.txt").exists() else []
+        if case in ("merge-coverage-missing-b", "merge-coverage-two-a", "merge-coverage-no-bundles"):
+            assert not calls, f"프로파일·번들을 확인하기 전에 합침: {calls}"
+            return
+        merge = [line for line in calls if line.startswith("llvm-profdata merge")]
+        assert len(merge) == 1 and merge[0].endswith(f"-o {PROFILE}"), f"두 프로파일을 $PROF로 합치지 않음: {calls}"
+        if case == "merge-coverage-profdata-fail":
+            return
+        # 지난 프로파일이 아니라 두 러너의 프로파일을 합친 것을 읽는다(a·b 순서)
+        assert (root / PROFILE).read_text().strip() == "합친 프로파일: A B", (root / PROFILE).read_text()
+        report = [line for line in calls if line.startswith("llvm-cov report")]
+        assert len(report) == 1 and f"-instr-profile {PROFILE}" in report[0], f"합친 프로파일로 보고하지 않음: {calls}"
+        for bundle in ("DJCDomainTests", "RekordboxKitTests", "djcTests", "DJCApplicationTests"):
+            assert f"{bundle}.xctest/Contents/MacOS/{bundle}" in report[0], f"{bundle} 번들을 읽지 않음: {report[0]}"
+        if case == "merge-coverage-ok":
+            again = run_check(root, check_env(root), "--merge-coverage", str(root / "shards"))
+            assert again.returncode == 0 and "재사용:" not in again.stdout, "합치기를 재사용함\n" + again.stdout
+
+
+MERGE_ARGUMENT_CASES = {
+    "merge-coverage-no-folder": ["--merge-coverage"],
+    "merge-coverage-empty-folder": ["--merge-coverage", ""],
+    "merge-coverage-option-folder": ["--merge-coverage", "--coverage"],
+    "merge-coverage-with-mode": ["--coverage", "--merge-coverage", "shards"],
+    "merge-coverage-with-shard": ["--merge-coverage", "shards", "--shard", "a"],
+    "merge-coverage-extra": ["--merge-coverage", "shards", "more"],
+}
+
+
+def check_merge_arguments(case, arguments):
+    with tempfile.TemporaryDirectory(prefix="djc-check-merge-") as directory:
+        root = Path(directory)
+        prepare(root)
+        (root / "shards").mkdir()
+        result = run_check(root, check_env(root), *arguments)
+        assert result.returncode == 2, f"종료코드 {result.returncode}, 기대값 2\n{result.stdout}{result.stderr}"
+        assert not swift_calls(root), "거부한 인자로 빌드함"
+        assert not (root / "xcrun-calls.txt").exists(), "거부한 인자로 프로파일을 합침"
+
+
+# 워크플로(.github/workflows/check.yml)의 넓힌 changed 나누기 단계(#426). 단계의 run 본문을 꺼내 GitHub의 bash(-eo pipefail)로
+# 돌리거나, job 사이 연결(출력·산출물 ID·권한)을 글자로 본다. 본문은 ${{ }} 없이 환경 변수만 읽어야 꺼내 돌릴 수 있다.
+WORKFLOW = Path(__file__).resolve().parent.parent / ".github/workflows/check.yml"
+
+
+def workflow_job(name):
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"  {name}:")
+    end = next((index for index in range(start + 1, len(lines)) if re.match(r"  [A-Za-z0-9_-]+:\s*$", lines[index])),
+               len(lines))
+    return "\n".join(lines[start:end])
+
+
+def workflow_run(marker):
+    """marker 줄(앞뒤 공백 뺀 글자: '- &base-step'·'name: …')로 단계를 찾아 그 run: | 본문을 들여쓰기를 걷어 돌려준다."""
+    lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
+    starts = [index for index, line in enumerate(lines) if line.strip() in (marker, "- " + marker)]
+    assert len(starts) == 1, f"워크플로에 {marker!r} 단계가 {len(starts)}개"
+    start = starts[0]
+    indent = len(lines[start]) - len(lines[start].lstrip()) + (2 if lines[start].strip().startswith("- ") else 0)
+    index = start + 1
+    while not lines[index].startswith(" " * indent + "run: |"):
+        line = lines[index]
+        assert not line.strip() or len(line) - len(line.lstrip()) >= indent, f"{marker!r} 단계에 run: | 이 없음"
+        assert not line.startswith(" " * (indent - 2) + "- "), f"{marker!r} 단계에 run: | 이 없음"
+        index += 1
+    body = []
+    for line in lines[index + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        body.append(line)
+    depth = min(len(line) - len(line.lstrip()) for line in body if line.strip())
+    script = "\n".join(line[depth:] for line in body) + "\n"
+    assert "${{" not in script, f"{marker!r} 본문이 식(${{{{ }}}})을 직접 씀. 환경 변수로 넘겨야 꺼내 시험할 수 있다"
+    return script
+
+
+def run_workflow_step(marker, env, cwd):
+    script = Path(cwd) / "step.sh"
+    script.write_text(workflow_run(marker))
+    output = Path(cwd) / "github-output.txt"
+    output.touch()
+    base_env = {key: value for key, value in os.environ.items() if not key.startswith(("GITHUB_", "RUNNER_"))}
+    result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], cwd=cwd,
+                            env={**base_env, "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": str(cwd), **env},
+                            capture_output=True, text=True, timeout=60)
+    fields = dict(line.split("=", 1) for line in output.read_text().splitlines() if "=" in line)
+    return result, fields
+
+
+# 마지막 집계 job(빌드·테스트·커버리지): (환경, 종료코드, 출력에 있어야 할 말).
+# 러너 a가 나눈 실행은 plan·러너 b 성공, 세 job의 같은 비교 기준(리뷰 지적 1), 이번 두 프로파일을 합친 러너가 적어도 하나임을 요구한다.
+# 러너 a가 나누지 않은 실행은 plan의 실패·취소·건너뜀이 결과를 바꾸지 않는다(리뷰 지적 3).
+GATE_OK = {"VERIFY_RESULT": "success", "PLAN_RESULT": "success", "SHARD_B_RESULT": "skipped",
+           "SHARD_A": "", "SHARD_B": "", "PLAN_BASE": "", "VERIFY_BASE": "", "SHARD_B_BASE": "",
+           "PROFILE_A": "", "PROFILE_B": "", "MERGED_A": "", "MERGED_B": ""}
+GATE_SPLIT = {**GATE_OK, "SHARD_A": "a", "SHARD_B": "b", "SHARD_B_RESULT": "success",
+              "PLAN_BASE": "1" * 40, "VERIFY_BASE": "1" * 40, "SHARD_B_BASE": "1" * 40,
+              "PROFILE_A": "101", "PROFILE_B": "201", "MERGED_B": "101,201"}
+GATE_CASES = {
+    "workflow-gate-narrow": (GATE_OK, 0, ["통과"]),
+    "workflow-gate-narrow-plan-failure": ({**GATE_OK, "PLAN_RESULT": "failure"}, 0, ["통과"]),
+    "workflow-gate-narrow-plan-cancelled": ({**GATE_OK, "PLAN_RESULT": "cancelled"}, 0, ["통과"]),
+    "workflow-gate-narrow-plan-skipped": ({**GATE_OK, "PLAN_RESULT": "skipped"}, 0, ["통과"]),
+    "workflow-gate-narrow-verify-failure": ({**GATE_OK, "VERIFY_RESULT": "failure"}, 1, ["필수 검사 결과: failure"]),
+    "workflow-gate-narrow-b-split": ({**GATE_OK, "SHARD_B": "b", "SHARD_B_RESULT": "success"}, 1, ["범위 판정이 다릅니다"]),
+    "workflow-gate-narrow-merged": ({**GATE_OK, "MERGED_A": "1,2"}, 1, ["나누지 않은 실행에서 커버리지를 합쳤습니다"]),
+    "workflow-gate-split": (GATE_SPLIT, 0, ["비교 기준 일치: 111111111111", "커버리지 합침: 러너 b(프로파일 101,201)", "통과"]),
+    "workflow-gate-split-merged-a": ({**GATE_SPLIT, "MERGED_A": "101,201", "MERGED_B": ""}, 0, ["커버리지 합침: 러너 a("]),
+    "workflow-gate-split-merged-both": ({**GATE_SPLIT, "MERGED_A": "101,201"}, 0, ["커버리지 합침: 러너 a·b("]),
+    "workflow-gate-split-no-base": ({**GATE_SPLIT, "PLAN_BASE": "", "VERIFY_BASE": "", "SHARD_B_BASE": ""}, 0,
+                                    ["비교 기준 일치: 없음", "통과"]),
+    "workflow-gate-split-plan-failure": ({**GATE_SPLIT, "PLAN_RESULT": "failure"}, 1, ["넓힘 판정(plan) 결과: failure"]),
+    "workflow-gate-split-plan-skipped": ({**GATE_SPLIT, "PLAN_RESULT": "skipped"}, 1, ["넓힘 판정(plan) 결과: skipped"]),
+    "workflow-gate-split-base-moved": ({**GATE_SPLIT, "VERIFY_BASE": "2" * 40}, 1, ["비교 기준", "222222222222", "111111111111"]),
+    "workflow-gate-split-b-base-moved": ({**GATE_SPLIT, "SHARD_B_BASE": "2" * 40}, 1, ["비교 기준", "222222222222"]),
+    "workflow-gate-split-a-no-base": ({**GATE_SPLIT, "VERIFY_BASE": ""}, 1, ["비교 기준", "없음"]),
+    "workflow-gate-split-b-failure": ({**GATE_SPLIT, "SHARD_B_RESULT": "failure"}, 1, ["러너 b"]),
+    "workflow-gate-split-b-narrow": ({**GATE_SPLIT, "SHARD_B": ""}, 1, ["러너 b"]),
+    # 아무도 합치지 않음: 두 러너 모두 성공했어도 커버리지 목표를 보지 않았으면 실패
+    "workflow-gate-split-none-merged": ({**GATE_SPLIT, "MERGED_B": ""}, 1, ["합쳐 판정한 러너가 없습니다"]),
+    # 러너 b만 다시 돈 시도에서 러너 a의 merged는 앞 시도 값(101,200)이다. 이번 쌍(101,201)이 아니면 세지 않는다
+    "workflow-gate-split-stale-merge": ({**GATE_SPLIT, "MERGED_A": "101,200", "MERGED_B": ""}, 1, ["합쳐 판정한 러너가 없습니다"]),
+    "workflow-gate-split-no-profile-id": ({**GATE_SPLIT, "PROFILE_B": ""}, 1, ["artifact ID를 넘겨받지 못했습니다"]),
+}
+
+
+def check_gate(case, env, expected, words):
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-gate-") as directory:
+        result, _ = run_workflow_step("name: 모든 필수 검사 성공 확인", env, directory)
+        text = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{text}"
+        for word in words:
+            assert word in text, f"출력에 {word!r} 없음\n{text}"
+
+
+# 비교 기준 단계(- &base-step): 러너 b(FROM_PLAN=true)는 plan이 구한 기준을 그대로 쓰고 scripts/ci-base.sh를 다시 부르지 않는다.
+# 러너 a·plan은 지금처럼 ci-base.sh로 구한다. (환경, 종료코드, 기대 기준 이름(A·B·빈 값), ci-base.sh를 불렀는지, 출력에 있어야 할 말)
+BASE_STEP_CASES = {
+    "workflow-base-own": ({}, 0, "B", True, []),
+    "workflow-base-from-plan": ({"FROM_PLAN": "true", "PLANNED_BASE": "A", "PLANNED_REASON": ""}, 0, "A", False,
+                                ["plan이 구한 비교 기준"]),
+    "workflow-base-from-plan-none": ({"FROM_PLAN": "true", "PLANNED_BASE": "", "PLANNED_REASON": "새 브랜치라 앞 끝이 없습니다"},
+                                     0, "", False, ["새 브랜치라 앞 끝이 없습니다", "전체 검사로 넓힙니다"]),
+    "workflow-base-from-plan-missing": ({"FROM_PLAN": "true", "PLANNED_BASE": "1234567890abcdef1234567890abcdef12345678",
+                                         "PLANNED_REASON": ""}, 1, None, False, ["받은 기록에 없습니다"]),
+    "workflow-base-from-plan-empty": ({"FROM_PLAN": "true", "PLANNED_BASE": "", "PLANNED_REASON": ""}, 1, None, False,
+                                      ["plan의 비교 기준을 받지 못했습니다"]),
+}
+
+
+def check_base_step(case, env, expected, want, own, words):
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-base-") as directory:
+        root = Path(directory)
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+
+        def run(*arguments):
+            return subprocess.run(git + list(arguments), cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+        run("init", "-q", "-b", "dev")
+        shas = {}
+        for name in ("A", "B"):
+            (root / f"{name}.txt").write_text(name)
+            run("add", "-A")
+            run("commit", "-qm", name)
+            shas[name] = run("rev-parse", "HEAD")
+        (root / "scripts").mkdir()
+        # 가짜 ci-base.sh: 부르면 표시를 남기고 B를 기준으로 낸다(plan 뒤 대상 브랜치가 움직여 기준이 달라진 경우)
+        (root / "scripts/ci-base.sh").write_text(f"#!/bin/bash\ntouch ci-base-called\nprintf 'base=%s\\nreason=\\n' {shas['B']}\n")
+        (root / "scripts/ci-base.sh").chmod(0o755)
+        (root / "scripts/affected-tests.py").write_text('print(\'{"scope": "full"}\')\n')
+        values = {key: shas.get(value, value) for key, value in env.items()}
+        result, fields = run_workflow_step("- &base-step", {"EVENT": "pull_request", "BASE_REF": "dev", **values}, root)
+        text = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{text}"
+        assert (root / "ci-base-called").exists() == own, f"ci-base.sh 호출 {not own}, 기대값 {own}\n{text}"
+        if want is not None:
+            assert fields.get("base") == shas.get(want, ""), f"기준 {fields.get('base')!r}, 기대값 {shas.get(want, '')!r}\n{text}"
+            assert fields.get("scope") == "full", f"범위 {fields.get('scope')!r}\n{text}"
+        for word in words:
+            assert word in text, f"출력에 {word!r} 없음\n{text}"
+
+
+# 도구 체인 대조(리뷰 지적 5): 러너마다 프로파일 옆에 캐시 키의 도구 체인 지문을 남기고(- &shard-toolchain-step),
+# 합치는 러너는 러너 a·b의 기록과 자기 지문이 모두 같아야 합친다. (러너 a 지문, 러너 b 지문, 합치는 러너 지문, 종료코드, 출력에 있어야 할 말)
+TOOLCHAIN_CASES = {
+    "workflow-toolchain-same": ("k1", "k1", "k1", 0, ["도구 체인 일치: 러너 a·b k1"]),
+    "workflow-toolchain-shards-differ": ("k1", "k2", "k1", 1, ["러너 a와 b의 도구 체인", "k2"]),
+    "workflow-toolchain-merge-differs": ("k1", "k1", "k3", 1, ["합치는 러너의 도구 체인", "k3"]),
+    "workflow-toolchain-missing-b": ("k1", None, "k1", 1, ["coverage-shard-b.toolchain", "0개"]),
+    "workflow-toolchain-empty-a": ("", "k1", "k1", 1, ["러너 a의 도구 체인 기록이 비었습니다"]),
+}
+
+
+def check_toolchain(case, key_a, key_b, merge_key, expected, words):
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-toolchain-") as directory:
+        root = Path(directory)
+        shards = root / "coverage-shards"
+        for shard, key in (("a", key_a), ("b", key_b)):
+            if key is None:
+                continue
+            # 러너의 기록 단계를 그대로 돌려 남긴 파일을, 자기 것(own)·받은 것(partner) 폴더에 둔 모양처럼 옮긴다
+            logs = root / f"logs-{shard}"
+            result, _ = run_workflow_step("- &shard-toolchain-step",
+                                          {"SHARD": shard, "TOOLCHAIN_KEY": key, "DJC_CHECK_LOG_ROOT": str(logs)}, root)
+            assert result.returncode == 0, f"러너 {shard} 기록 단계 종료코드 {result.returncode}\n{result.stdout}{result.stderr}"
+            written = list(logs.rglob("*.toolchain"))
+            assert [path.name for path in written] == [f"coverage-shard-{shard}.toolchain"], f"기록 파일: {written}"
+            target = shards / ("own" if shard == "a" else "partner/coverage-shard-b-9-1")
+            target.mkdir(parents=True)
+            written[0].rename(target / written[0].name)
+        shards.mkdir(exist_ok=True)
+        result, _ = run_workflow_step("- &toolchain-compare-step", {"MERGE_TOOLCHAIN": merge_key}, root)
+        text = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{text}"
+        for word in words:
+            assert word in text, f"출력에 {word!r} 없음\n{text}"
+
+
+# 러너 안 커버리지 합치기(#426): 각 러너는 자기 프로파일을 올린 뒤 상대 러너의 프로파일을 찾고(- &partner-step), 있으면 합친다
+# (- &merge-step). 가짜 curl이 GitHub REST API(실행의 산출물, 시도의 시작 시각·job)를 흉내 낸다. 마지막에 집계 job을 돌려 판정을 본다.
+# 산출물·job 목록은 {"seq": [첫 조회, 둘째 조회, …]}로 주면 조회마다 바뀐다(마지막 값이 이어진다). 산출물은 100개씩 나눠 준다.
+FAKE_CURL = r"""#!/usr/bin/env python3
+import json, os, re, sys
+from pathlib import Path
+api = Path(os.environ["FAKE_API"])
+token = sys.stdin.read()
+url = sys.argv[-1]
+with open(api / "calls.txt", "a") as calls:
+    calls.write(f"{url}\t{'Bearer' in token}\t{'Bearer' in ' '.join(sys.argv)}\n")
+if (api / "fail").exists():
+    sys.exit(22)
+path, _, query = url.partition("?")
+fields = dict(part.split("=") for part in query.split("&") if part)
+page, per_page = int(fields.get("page", "1")), int(fields.get("per_page", "30"))
+
+
+def current(kind):
+    data = json.loads((api / f"{kind}.json").read_text())
+    if not (isinstance(data, dict) and "seq" in data):
+        return data
+    counter = api / f"{kind}-calls.txt"
+    count = int(counter.read_text()) if counter.exists() else 0
+    if page == 1:
+        count += 1
+        counter.write_text(str(count))
+    return data["seq"][min(count, len(data["seq"])) - 1]
+
+
+if path.endswith("/artifacts"):
+    print(json.dumps({"artifacts": current("artifacts")[(page - 1) * per_page:page * per_page]}))
+elif re.search(r"/attempts/[0-9]+/jobs$", path):
+    print(json.dumps({"jobs": current("jobs")[(page - 1) * per_page:page * per_page]}))
+elif match := re.search(r"/attempts/([0-9]+)$", path):
+    started = json.loads((api / "attempts.json").read_text())
+    print(json.dumps({"run_attempt": int(match[1]), "run_started_at": started[match[1]]}))
+else:
+    sys.exit(22)
+"""
+JOB_NAMES = {"a": "검사 (changed)", "b": "검사 (changed, 러너 b) (changed)"}
+PARTNER_JOB = {"a": "검사 (changed, 러너 b)", "b": "검사 (changed)"}
+STARTED = {1: "2026-12-01T08:00:00Z", 2: "2026-12-01T09:00:00Z", 3: "2026-12-01T10:00:00Z"}
+# 기다림·다시 조회는 시험에서 잠들지 않고 횟수만 줄인다
+WAIT_ENV = {"PARTNER_POLL_SECONDS": "0", "PARTNER_WAIT_POLLS": "3", "PARTNER_MISSING_POLLS": "3"}
+
+
+def artifact_id(shard, attempt):
+    return str((100 if shard == "a" else 200) + attempt)
+
+
+def run_shard(root, shard, attempt, uploaded, partner_job, fail_api=False, fail_merge=False, filler=0):
+    """러너 하나의 '상대 러너 프로파일 찾기'와 (찾았으면) '커버리지 합치기' 단계를 돌린다. (결과 텍스트, 종료코드, merged, API 호출)"""
+    work = root / f"runner-{shard}-{attempt}"
+    api = work / "api"
+    logs = work / "logs"
+    (work / "bin").mkdir(parents=True)
+    (work / "scripts").mkdir()
+    api.mkdir()
+    (logs / "run.1").mkdir(parents=True)
+    (logs / "run.1" / f"coverage-shard-{shard}.profdata").write_text(f"profile {shard}")
+    (logs / f"coverage-shard-{shard}.toolchain").write_text("k1\n")
+    curl = work / "bin/curl"
+    curl.write_text(FAKE_CURL)
+    curl.chmod(0o755)
+    # 가짜 check.sh: 합친 폴더를 기록하고 통과한다(fail_merge면 목표 미달처럼 실패한다)
+    check = work / "scripts/check.sh"
+    check.write_text("#!/bin/bash\necho \"$@\" > merge-called\nfind \"$2\" -type f | sort >> merge-called\necho '── 검사 요약 ──'\n"
+                     + ("echo '✘ 커버리지 목표 미달'\nexit 1\n" if fail_merge else ""))
+    check.chmod(0o755)
+    if fail_api:
+        (api / "fail").touch()
+    run_id = "9"
+
+    def artifacts(parts):
+        listed = [{"id": 5000 + number, "name": f"check-logs-changed-{run_id}-{number}", "expired": False}
+                  for number in range(filler)]
+        listed += [{"id": int(artifact_id(part, number)), "name": f"coverage-shard-{part}-{run_id}-{number}", "expired": False}
+                   for part, number in parts]
+        return listed
+
+    partner = "b" if shard == "a" else "a"
+
+    def jobs(state):
+        status, conclusion, completed, started = state
+        return [{"name": "넓힘 판정(러너 b) (changed)", "status": "completed", "conclusion": "success",
+                 "started_at": STARTED[1], "completed_at": STARTED[1]},
+                {"name": JOB_NAMES[shard], "status": "in_progress", "conclusion": None,
+                 "started_at": STARTED[attempt], "completed_at": None},
+                {"name": JOB_NAMES[partner], "status": status, "conclusion": conclusion,
+                 "started_at": started, "completed_at": completed},
+                {"name": "빌드·테스트·커버리지", "status": "queued", "conclusion": None, "started_at": None, "completed_at": None}]
+
+    sequence = isinstance(uploaded, dict)
+    (api / "artifacts.json").write_text(json.dumps(
+        {"seq": [artifacts(parts) for parts in uploaded["seq"]]} if sequence else artifacts(uploaded)))
+    sequence = isinstance(partner_job, dict)
+    (api / "jobs.json").write_text(json.dumps(
+        {"seq": [jobs(state) for state in partner_job["seq"]]} if sequence else jobs(partner_job)))
+    (api / "attempts.json").write_text(json.dumps({str(number): STARTED[number] for number in STARTED}))
+    env = {"SHARD": shard, "PARTNER_JOB": PARTNER_JOB[shard], "GH_TOKEN": "secret-token", "GITHUB_RUN_ID": run_id,
+           "GITHUB_RUN_ATTEMPT": str(attempt), "GITHUB_API_URL": "https://api.test", "GITHUB_REPOSITORY": "o/r",
+           "DJC_CHECK_LOG_ROOT": str(logs), "FAKE_API": str(api), "PATH": f"{work / 'bin'}:{os.environ['PATH']}",
+           **WAIT_ENV}
+    result, fields = run_workflow_step("- &partner-step", env, work)
+    text = result.stdout + result.stderr
+    calls = (api / "calls.txt").read_text() if (api / "calls.txt").exists() else ""
+    assert "\tFalse\t" not in calls, f"토큰 없이 API를 부름\n{calls}"
+    assert "\tTrue\n" not in calls, f"토큰을 명령줄에 둠\n{calls}"
+    if result.returncode != 0 or not fields.get("partner-artifact"):
+        assert not (work / "coverage-shards").exists() or result.returncode != 0, f"합치지 않는데 프로파일을 모음\n{text}"
+        return text, result.returncode, "", calls
+    own = sorted(path.name for path in (work / "coverage-shards/own").iterdir())
+    assert own == [f"coverage-shard-{shard}.profdata", f"coverage-shard-{shard}.toolchain"], f"모은 자기 파일: {own}"
+    merge, merge_fields = run_workflow_step("- &merge-step", {
+        "SHARD": shard, "OWN_PROFILE": artifact_id(shard, attempt), "PARTNER_PROFILE": fields["partner-artifact"],
+        "PARTNER_ATTEMPT": fields["partner-attempt"], "GITHUB_RUN_ATTEMPT": str(attempt)}, work)
+    text += merge.stdout + merge.stderr
+    called = (work / "merge-called").read_text()
+    assert called.startswith(f"--merge-coverage {work / 'coverage-shards'}"), f"check.sh 인자: {called}"
+    if fail_merge:
+        # 합치기가 실패하면 그 단계가 실패하고 merged를 내지 않는다(집계 job이 이 러너를 세지 않는다)
+        assert merge.returncode != 0, f"합치기 실패에도 단계가 통과함\n{text}"
+        assert "merged" not in merge_fields, f"합치기 실패에도 merged를 냄: {merge_fields}\n{text}"
+        assert "커버리지 합침:" not in text, f"합치기 실패에도 합침 줄을 남김\n{text}"
+        return text, merge.returncode, "", calls
+    assert merge.returncode == 0, f"합치기 단계 종료코드 {merge.returncode}\n{text}"
+    return text, 0, merge_fields.get("merged", ""), calls
+
+
+IN_PROGRESS = ("in_progress", None, None, None)
+
+
+def at(attempt, second):
+    return STARTED[attempt].replace(":00Z", f":{second:02d}Z")
+
+
+def done(attempt, conclusion="success"):
+    """이번 시도가 시작된 뒤 끝난 job(같은 시도)."""
+    return ("completed", conclusion, at(attempt, 30), at(attempt, 5))
+
+
+def copied(attempt, conclusion="success", origin=None):
+    """앞 시도(origin, 기본은 바로 앞) 결과를 그대로 쓰는 job: 그 시도에 시작해 이번 시도가 시작되기 전에 끝났다."""
+    origin = origin or attempt - 1
+    return ("completed", conclusion, at(origin, 30), at(origin, 5))
+
+
+# 경우: 러너 차례 [(러너, 시도, 그때 올라가 있는 산출물, 상대 job[, 옵션])], 기대 (러너별 merged·종료코드·출력 말), 집계 job 입력.
+MERGE_FLOW_CASES = {
+    # 나중에 끝난 러너(b)만 합친다. 먼저 끝난 a는 b가 끝나기를 기다리다 상한을 넘겨 합치지 않는다
+    "workflow-merge-later-runner": (
+        [("a", 1, [("a", 1)], IN_PROGRESS), ("b", 1, [("a", 1), ("b", 1)], done(1))],
+        {"a": ("", 0, ["러너 b가 이번 시도에서 아직 돌고 있습니다(in_progress/-)", "기다림 상한", "러너 b가 끝나며 합칩니다"]),
+         "b": ("101,201", 0, ["합칠 상대 프로파일: 러너 a 101(시도 1)", "커버리지 합침: 러너 b가"])},
+        {"PROFILE_A": "101", "PROFILE_B": "201"}, 0, ["커버리지 합침: 러너 b(프로파일 101,201)"]),
+    # 동시에 끝남: 두 러너 모두 상대 것을 보고 합친다. 결과는 같다
+    "workflow-merge-simultaneous": (
+        [("a", 1, [("a", 1), ("b", 1)], IN_PROGRESS), ("b", 1, [("a", 1), ("b", 1)], IN_PROGRESS)],
+        {"a": ("101,201", 0, ["러너 b의 이번 시도 프로파일이 있습니다"]), "b": ("101,201", 0, ["러너 a의 이번 시도 프로파일이 있습니다"])},
+        {"PROFILE_A": "101", "PROFILE_B": "201"}, 0, ["커버리지 합침: 러너 a·b"]),
+    # 경쟁: 먼저 찾은 a는 b의 프로파일을 못 봤지만 job 목록을 볼 때는 b가 이미 끝났다. 다시 조회해도 안 보이면 b가 합친다
+    "workflow-merge-race": (
+        [("a", 2, [("a", 1), ("b", 1), ("a", 2)], done(2)), ("b", 2, [("a", 1), ("b", 1), ("a", 2), ("b", 2)], done(2))],
+        {"a": ("", 0, ["러너 b가 이번 시도에서 끝났지만(completed/success)", "3번 다시 찾아도"]),
+         "b": ("102,202", 0, ["러너 a의 이번 시도 프로파일이 있습니다"])},
+        {"PROFILE_A": "102", "PROFILE_B": "202"}, 0, ["커버리지 합침: 러너 b(프로파일 102,202)"]),
+    # 돌고 있던 상대를 기다린다: a가 찾을 때 b는 아직 돌았고, 기다리는 사이 b가 올리고 끝났다. a가 합친다
+    "workflow-merge-wait-partner": (
+        [("a", 1, {"seq": [[("a", 1)], [("a", 1)], [("a", 1), ("b", 1)]]}, {"seq": [IN_PROGRESS, done(1)]})],
+        {"a": ("101,201", 0, ["러너 b가 이번 시도에서 아직 돌고 있습니다(in_progress/-). 끝나기를", "합칠 상대 프로파일: 러너 b 201(시도 1)"])},
+        {"PROFILE_A": "101", "PROFILE_B": "201"}, 0, ["커버리지 합침: 러너 a(프로파일 101,201)"]),
+    # 업로드 뒤 첫 조회 누락: 두 러너 모두 첫 조회에서 상대 산출물을 못 봤다(상대는 이미 성공으로 끝남). 다시 조회해 합친다
+    "workflow-merge-listing-lag": (
+        [("a", 1, {"seq": [[("a", 1)], [("a", 1), ("b", 1)]]}, done(1)),
+         ("b", 1, {"seq": [[("b", 1)], [("a", 1), ("b", 1)]]}, done(1))],
+        {"a": ("101,201", 0, ["러너 b의 이번 시도 프로파일이 있습니다"]), "b": ("101,201", 0, ["러너 a의 이번 시도 프로파일이 있습니다"])},
+        {"PROFILE_A": "101", "PROFILE_B": "201"}, 0, ["커버리지 합침: 러너 a·b"]),
+    # 산출물이 100개를 넘어 상대 프로파일이 둘째 쪽에 있다
+    "workflow-merge-second-page": (
+        [("b", 1, [("a", 1), ("b", 1)], done(1), {"filler": 150})],
+        {"b": ("101,201", 0, ["러너 a의 이번 시도 프로파일이 있습니다"])},
+        {"PROFILE_A": "101", "PROFILE_B": "201"}, 0, ["커버리지 합침: 러너 b(프로파일 101,201)"]),
+    # 상대 산출물 없음: 상대가 이번 시도에서 실패해 올리지 않았다. 아무도 합치지 않아 집계 job이 실패한다
+    "workflow-merge-no-partner": (
+        [("a", 1, [("a", 1)], done(1, "failure"))],
+        {"a": ("", 0, ["러너 b가 이번 시도에서 프로파일 없이 끝났습니다(completed/failure)"])},
+        {"PROFILE_A": "101", "PROFILE_B": "", "SHARD_B_RESULT": "failure"}, 1, ["러너 b"]),
+    # 합치기(check.sh --merge-coverage)가 실패하면 그 러너는 merged를 내지 않는다. 아무도 합치지 않아 집계 job이 실패한다
+    "workflow-merge-merge-fails": (
+        [("a", 1, [("a", 1)], IN_PROGRESS), ("b", 1, [("a", 1), ("b", 1)], done(1), {"fail_merge": True})],
+        {"a": ("", 0, ["기다림 상한"]), "b": ("", 1, ["커버리지 목표 미달"])},
+        {"PROFILE_A": "101", "PROFILE_B": "201", "SHARD_B_RESULT": "failure"}, 1, ["러너 b"]),
+    # 모든 job 다시 실행(시도 2): 상대의 앞 시도(1) 프로파일이 있어도 섞지 않는다. 이번 시도 것만 쓴다
+    "workflow-merge-full-rerun": (
+        [("a", 2, [("a", 1), ("b", 1), ("a", 2)], IN_PROGRESS), ("b", 2, [("a", 1), ("b", 1), ("a", 2), ("b", 2)], done(2))],
+        {"a": ("", 0, ["아직 돌고 있습니다"]), "b": ("102,202", 0, ["합칠 상대 프로파일: 러너 a 102(시도 2)"])},
+        {"PROFILE_A": "102", "PROFILE_B": "202", "MERGED_A": ""}, 0, ["커버리지 합침: 러너 b(프로파일 102,202)"]),
+    # 러너 b만 다시 실행(시도 2): 러너 a는 시도 1 결과를 그대로 쓴다. b가 a의 시도 1 프로파일로 합친다.
+    # a의 merged 출력은 앞 시도 값(101,201)이라 집계 job이 세지 않는다
+    "workflow-merge-rerun-b": (
+        [("b", 2, [("a", 1), ("b", 1), ("b", 2)], copied(2))],
+        {"b": ("101,202", 0, ["러너 a는 시도 1의 결과를 그대로 씁니다(부분 재실행)"])},
+        {"PROFILE_A": "101", "PROFILE_B": "202", "MERGED_A": "101,201"}, 0, ["커버리지 합침: 러너 b(프로파일 101,202)"]),
+    # 러너 a만 다시 실행(시도 3): 러너 b는 시도 2 결과를 그대로 쓴다(그 job이 시작한 시도의 프로파일)
+    "workflow-merge-rerun-a": (
+        [("a", 3, [("a", 1), ("b", 1), ("b", 2), ("a", 3)], copied(3))],
+        {"a": ("103,202", 0, ["러너 b는 시도 2의 결과를 그대로 씁니다(부분 재실행)"])},
+        {"PROFILE_A": "103", "PROFILE_B": "202", "MERGED_B": "101,202"}, 0, ["커버리지 합침: 러너 a(프로파일 103,202)"]),
+    # 러너 b가 시도 1에서 끝난 결과를 시도 2·3에서 그대로 쓴다: 시도 1 프로파일을 고른다(남은 것 가운데 나중 것이 아님)
+    "workflow-merge-rerun-a-origin": (
+        [("a", 3, [("a", 1), ("b", 1), ("a", 2), ("a", 3)], copied(3, origin=1))],
+        {"a": ("103,201", 0, ["러너 b는 시도 1의 결과를 그대로 씁니다(부분 재실행)"])},
+        {"PROFILE_A": "103", "PROFILE_B": "201"}, 0, ["커버리지 합침: 러너 a(프로파일 103,201)"]),
+    # 러너 b가 시도 1·2에서 성공했고 시도 2 프로파일만 사라진 뒤 a만 다시 돈다(시도 3). GitHub는 b의 시도 2 출력을 쓰므로
+    # 시도 1 프로파일로 합치면 안 된다. 합치기 전에 실패한다
+    "workflow-merge-rerun-a-origin-lost": (
+        [("a", 3, [("a", 1), ("b", 1), ("a", 3)], copied(3))],
+        {"a": ("", 1, ["러너 b는 시도 2의 결과를 그대로 쓰는데", "모든 job을 다시 실행하세요"])}, None, None, []),
+    # 앞 시도 결과를 그대로 쓰는 상대의 프로파일이 사라짐(보존 1일): 이 러너가 실패한다
+    "workflow-merge-copied-expired": (
+        [("b", 2, [("b", 1), ("b", 2)], copied(2))],
+        {"b": ("", 1, ["보존 기간(1일)이 지났거나", "모든 job을 다시 실행하세요"])}, None, None, []),
+    # 앞 시도에서 실패한 그대로인 상대: 합치지 않는다(집계 job이 그 실패로 막는다)
+    "workflow-merge-copied-failed": (
+        [("b", 2, [("a", 1), ("b", 2)], copied(2, "failure"))],
+        {"b": ("", 0, ["앞 시도 결과(completed/failure)를 그대로 쓰는 job이라 합치지 않습니다"])}, None, None, []),
+}
+
+
+def check_merge_flow(case, turns, expected, gate, gate_code, gate_words):
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-merge-") as directory:
+        root = Path(directory)
+        merged = {}
+        for shard, attempt, uploaded, partner_job, *options in turns:
+            text, code, value, calls = run_shard(root, shard, attempt, uploaded, partner_job, **(options[0] if options else {}))
+            want, want_code, words = expected[shard]
+            assert code == want_code, f"러너 {shard} 종료코드 {code}, 기대값 {want_code}\n{text}"
+            assert value == want, f"러너 {shard} merged {value!r}, 기대값 {want!r}\n{text}"
+            for word in words:
+                assert word in text, f"러너 {shard} 출력에 {word!r} 없음\n{text}"
+            if case == "workflow-merge-later-runner" and shard == "a":
+                # 상한(3번)까지 상대 job을 다시 본 뒤 끝낸다
+                jobs = calls.count("/jobs?")
+                assert jobs == 4, f"돌고 있는 상대 job을 {jobs}번 봄(기대 4번)\n{calls}"
+            if case == "workflow-merge-second-page":
+                assert "/artifacts?per_page=100&page=2" in calls, f"둘째 쪽을 보지 않음\n{calls}"
+            merged[shard] = value
+        if gate is None:
+            return
+        env = {**GATE_SPLIT, "MERGED_A": merged.get("a", ""), "MERGED_B": merged.get("b", ""), **gate}
+        result, _ = run_workflow_step("name: 모든 필수 검사 성공 확인", env, root)
+        text = result.stdout + result.stderr
+        assert result.returncode == gate_code, f"집계 종료코드 {result.returncode}, 기대값 {gate_code}\n{text}"
+        for word in gate_words:
+            assert word in text, f"집계 출력에 {word!r} 없음\n{text}"
+
+
+def check_merge_api_error():
+    with tempfile.TemporaryDirectory(prefix="djc-workflow-merge-") as directory:
+        text, code, value, _ = run_shard(Path(directory), "a", 1, [("a", 1), ("b", 1)], IN_PROGRESS, fail_api=True)
+        assert code == 1 and not value, f"API 실패에 종료코드 {code}, merged {value!r}\n{text}"
+        assert "호출이 실패했습니다" in text and "secret-token" not in text, text
+
+
+# job 사이 연결: (job, 있어야 할 글자, 없어야 할 글자)
+WORKFLOW_WIRING = {
+    # 러너 a는 아무것도 기다리지 않고, 실제로 쓴 기준·올린 프로파일 ID·합친 쌍을 출력한다. 번들은 넘기지 않는다
+    "verify": (["base: ${{ steps.base.outputs.base }}", "profile-artifact: ${{ steps.shard-profile.outputs.artifact-id }}",
+                "run-attempt: ${{ github.run_attempt }}", "merged: ${{ steps.merge.outputs.merged }}",
+                "permissions: &shard-permissions", "actions: read", "- &shard-toolchain-step", "- &partner-step",
+                "- &partner-download-step", "- &toolchain-compare-step", "- &merge-step",
+                "PARTNER_JOB: ${{ env.WIDE_SHARD == 'a' && '검사 (changed, 러너 b)' || '검사 (changed)' }}"],
+               ["needs:", "bundles-artifact", "coverage-bundles-"]),
+    "plan": (["base: ${{ steps.base.outputs.base }}", "reason: ${{ steps.base.outputs.reason }}"], ["actions: read"]),
+    # 러너 b는 plan의 기준을 받아 쓰고, 러너 a와 같은 찾기·합치기 단계를 돈다
+    "verify-b": (["needs: plan", "FROM_PLAN: 'true'", "PLANNED_BASE: ${{ needs.plan.outputs.base }}",
+                  "PLANNED_REASON: ${{ needs.plan.outputs.reason }}", "base: ${{ steps.base.outputs.base }}",
+                  "profile-artifact: ${{ steps.shard-profile.outputs.artifact-id }}", "run-attempt: ${{ github.run_attempt }}",
+                  "merged: ${{ steps.merge.outputs.merged }}", "permissions: *shard-permissions",
+                  "- *shard-toolchain-step", "- *shard-coverage-step", "- *partner-step", "- *partner-download-step",
+                  "- *toolchain-compare-step", "- *merge-step"], []),
+    # 집계 job은 별도 합치기 job을 기다리지 않고 러너가 낸 프로파일 ID·합친 쌍으로 판정한다. 권한을 더하지 않는다
+    "check": (["needs: [plan, verify, verify-b]", "PLAN_BASE: ${{ needs.plan.outputs.base }}",
+               "VERIFY_BASE: ${{ needs.verify.outputs.base }}", "SHARD_B_BASE: ${{ needs.verify-b.outputs.base }}",
+               "PROFILE_A: ${{ needs.verify.outputs.profile-artifact }}", "PROFILE_B: ${{ needs.verify-b.outputs.profile-artifact }}",
+               "MERGED_A: ${{ needs.verify.outputs.merged }}", "MERGED_B: ${{ needs.verify-b.outputs.merged }}"],
+              ["coverage-merge", "actions: read"]),
+}
+
+
+def check_workflow_wiring():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    # 넓힌 실행의 macOS job은 러너 a·b 둘뿐이다(별도 합치기 job 없음)
+    assert "\n  coverage-merge:" not in text, "별도 coverage-merge job이 남아 있음"
+    assert text.count("runs-on: xcode-27") == 2, f"xcode-27 job이 {text.count('runs-on: xcode-27')}개"
+    for job, (present, absent) in WORKFLOW_WIRING.items():
+        body = workflow_job(job)
+        for word in present:
+            assert word in body, f"{job} job에 {word!r} 없음"
+        for word in absent:
+            assert word not in body, f"{job} job에 {word!r} 있음"
+    # 프로파일 artifact는 도구 체인 기록도 함께 넘기고, 이름의 시도 번호로 상대가 이번 시도 것을 고른다
+    step = text.split("- &shard-coverage-step", 1)[1].split("\n      - ", 1)[0]
+    assert "coverage-shard-*.toolchain" in step, "러너 프로파일 artifact에 도구 체인 기록이 없음"
+    assert "name: coverage-shard-${{ steps.check.outputs.shard }}-${{ github.run_id }}-${{ github.run_attempt }}" in step
+    # 좁힌 실행·릴리스 검사(러너 몫 없음)는 프로파일을 올리지 않으므로 상대를 찾지도 합치지도 않는다
+    assert "if: steps.check.outcome == 'success' && steps.check.outputs.shard != ''" in step, "프로파일 넘기기 조건이 바뀜"
+    for marker, condition in (("- &partner-step", "if: steps.shard-profile.outputs.artifact-id != ''"),
+                              ("- &partner-download-step", "if: steps.partner.outputs.partner-artifact != ''"),
+                              ("- &toolchain-compare-step", "if: steps.partner.outputs.partner-artifact != ''"),
+                              ("- &merge-step", "if: steps.partner.outputs.partner-artifact != ''")):
+        part = text.split(marker, 1)[1].split("\n      - ", 1)[0]
+        assert condition in part, f"{marker} 조건 {condition!r} 없음"
+    # 합치기는 자기 프로파일을 올린 뒤에 찾는다(올리기가 찾기보다 먼저여야 함께 끝나도 하나는 상대 것을 본다)
+    order = [text.index(marker) for marker in ("- &shard-coverage-step", "- &partner-step", "- &partner-download-step",
+                                                "- &toolchain-compare-step", "- &merge-step")]
+    assert order == sorted(order), "프로파일 올리기·찾기·받기·대조·합치기 순서가 바뀜"
+    download = text.split("- &partner-download-step", 1)[1].split("\n      - ", 1)[0]
+    for word in ("artifact-ids: ${{ steps.partner.outputs.partner-artifact }}", "github-token: ${{ github.token }}",
+                 "run-id: ${{ github.run_id }}"):
+        assert word in download, f"상대 프로파일 받기에 {word!r} 없음"
+
+
+# 제한 시간(리뷰 재리뷰 3 지적 2): 나중에 끝난 러너가 시험을 마친 뒤에도 찾기·받기·대조·합치기와 뒤처리(캐시 저장·요약·로그)를
+# 끝낼 여유가 job 제한 안에 있어야 한다. 단계 제한의 합 + 뒤처리 10분 ≤ job 제한(넓힌 changed 러너 a·b). 릴리스 job 제한은 그대로다.
+TIMED_STEPS = ("- &check-step", "name: 검사 스크립트 회귀", "- &partner-step", "- &partner-download-step",
+               "- &toolchain-compare-step", "- &merge-step")
+
+
+def check_workflow_timeouts():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    total = 0
+    for marker in TIMED_STEPS:
+        part = text.split(marker, 1)[1].split("\n      - ", 1)[0]
+        found = re.search(r"\n        timeout-minutes: ([0-9]+)\n", part)
+        assert found, f"{marker} 단계에 timeout-minutes가 없음"
+        total += int(found[1])
+    need = total + 10
+    verify = workflow_job("verify")
+    assert "timeout-minutes: ${{ matrix.mode == 'changed' && " in verify, "러너 a job 제한이 changed와 릴리스를 나누지 않음"
+    changed, release = map(int, re.search(r"timeout-minutes: \$\{\{ matrix\.mode == 'changed' && ([0-9]+) \|\| ([0-9]+) \}\}",
+                                          verify).groups())
+    assert release == 55, f"릴리스 job 제한이 {release}분으로 바뀜(55분이어야 함)"
+    shard_b = int(re.search(r"\n    timeout-minutes: ([0-9]+)\n", workflow_job("verify-b"))[1])
+    for job, minutes in (("verify(changed)", changed), ("verify-b", shard_b)):
+        assert minutes >= need, f"{job} job 제한 {minutes}분 < 단계 제한 합 {total}분 + 뒤처리 10분"
+
+
 # 인자로 경우 이름의 일부를 주면 그것만 돈다(예: scripts/test-check.py affected changed). 인자가 없으면 전부.
 ONLY = sys.argv[1:]
 
@@ -2352,6 +3091,17 @@ runs += [(case, check_write_requirements, arguments) for case, arguments in WRIT
 runs += [(case, check_reuse, (case,)) for case in REUSE_CASES]
 runs += [(case, check_usb_release, arguments) for case, arguments in USB_RELEASE_CASES.items()]
 runs += [(case, check_changed, (case, *arguments)) for case, arguments in CHANGED_CASES.items()]
+runs += [(case, check_shard, (case, *arguments)) for case, arguments in SHARD_CASES.items()]
+runs += [("shard-no-reuse", check_shard_no_reuse, ())]
+runs += [(case, check_merge, (case, *arguments)) for case, arguments in MERGE_CASES.items()]
+runs += [(case, check_merge_arguments, (case, arguments)) for case, arguments in MERGE_ARGUMENT_CASES.items()]
+runs += [(case, check_gate, (case, *arguments)) for case, arguments in GATE_CASES.items()]
+runs += [(case, check_base_step, (case, *arguments)) for case, arguments in BASE_STEP_CASES.items()]
+runs += [(case, check_toolchain, (case, *arguments)) for case, arguments in TOOLCHAIN_CASES.items()]
+runs += [(case, check_merge_flow, (case, *arguments)) for case, arguments in MERGE_FLOW_CASES.items()]
+runs += [("workflow-merge-api-error", check_merge_api_error, ())]
+runs += [("workflow-wiring", check_workflow_wiring, ())]
+runs += [("workflow-timeouts", check_workflow_timeouts, ())]
 runs += [(case, check_bundles, (case, *arguments)) for case, arguments in BUNDLE_CASES.items()]
 runs += [("bundles-quick-fresh", check_bundles_quick, ())]
 runs += [(case, check_optin_check, (case, *arguments)) for case, arguments in OPTIN_CHECK_CASES.items()]

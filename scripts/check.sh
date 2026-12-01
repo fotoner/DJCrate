@@ -4,19 +4,32 @@
 set -euo pipefail
 cd "${0:A:h}/.."
 
-usage='사용: scripts/check.sh [--coverage|--release|--quick --filter <정규식>|--stress|--changed [--base <rev>]] [--no-reuse]'
+usage='사용: scripts/check.sh [--coverage|--release|--quick --filter <정규식>|--stress|--changed [--base <rev>]|--merge-coverage <폴더>] [--shard a|b] [--no-reuse]'
 # --no-reuse는 어느 모드에나 한 번 붙일 수 있다: 같은 작업 트리의 통과 기록이 있어도 다시 돌린다.
+# --shard a|b는 --coverage·넓힌 --changed를 CI 러너 두 대에 나눈다(#426, docs/ci.md "CI 구성"). 커버리지 목표는 --merge-coverage가 본다.
 no_reuse=0
+shard="" shard_count=0
 remaining=()
-for argument in "$@"; do
-    if [[ "$argument" == --no-reuse ]]; then (( ++no_reuse )); else remaining+=("$argument"); fi
+while (( $# )); do
+    case "$1" in
+        --no-reuse) (( ++no_reuse )) ;;
+        --shard) (( ++shard_count )); shard=${2-}; if (( $# > 1 )); then shift; fi ;;
+        *) remaining+=("$1") ;;
+    esac
+    shift
 done
-if (( no_reuse > 1 )); then echo "$usage" >&2; exit 2; fi
+if (( no_reuse > 1 || shard_count > 1 )); then echo "$usage" >&2; exit 2; fi
+if (( shard_count )) && [[ "$shard" != (a|b) ]]; then
+    echo '--shard에는 a나 b만 줄 수 있습니다.' >&2
+    echo "$usage" >&2
+    exit 2
+fi
 set -- "${remaining[@]}"
 
 # CI의 두 묶음과 개발 중 부분 검사를 나누되, 인자가 없으면 전체 검사를 유지한다.
 test_filter=""
 changed_base=""
+merge_folder=""
 case "$#:${1:-}" in
     0:) mode=full ;;
     1:--coverage) mode=coverage ;;
@@ -36,8 +49,19 @@ case "$#:${1:-}" in
             exit 2
         fi
         mode=quick; test_filter=$3 ;;
+    2:--merge-coverage)
+        if [[ -z "${2//[[:space:]]/}" || "$2" == --* ]]; then
+            echo '--merge-coverage에는 두 러너의 프로파일(coverage-shard-a.profdata·coverage-shard-b.profdata)이 든 폴더가 필요합니다.' >&2
+            exit 2
+        fi
+        mode=merge; merge_folder=$2 ;;
     *) echo "$usage" >&2; exit 2 ;;
 esac
+if [[ -n "$shard" && "$mode" != (coverage|changed) ]]; then
+    echo '--shard는 --coverage나 --changed에만 붙입니다.' >&2
+    echo "$usage" >&2
+    exit 2
+fi
 case "${DJC_CIPHER_STRESS-0}" in
     0|1) ;;
     *) echo 'DJC_CIPHER_STRESS는 미설정·0·1만 허용합니다.' >&2; exit 2 ;;
@@ -73,10 +97,17 @@ if [[ "$mode" == changed ]]; then
     if [[ "$plan_scope" == full ]]; then
         echo "▸ 전체 검사로 넓힙니다(릴리스 앱 빌드 뺌): $plan_widen"
         mode=full
+    elif [[ -n "$shard" ]]; then
+        # 워크플로가 넓힌 실행으로 보고 러너를 나눴는데 여기서는 좁혔다. 한 러너가 고른 시험만 돌면 나머지 러너 몫이 빠진다.
+        echo "--shard는 전체로 넓힌 실행에만 씁니다. 이번 --changed는 넓히지 않았습니다(범위: $plan_scope). 워크플로의 범위 판정과 같은지 확인하세요." >&2
+        exit 2
     else
         test_filter=$plan_filter
     fi
 fi
+# 러너 a는 RekordboxKitTests만, 러너 b는 그 밖의 시험만 돈다(#422 측정: RekordboxKitTests가 시험 단계의 약 44%).
+shard_suites='^RekordboxKitTests\.'
+if [[ "$shard" == a ]]; then test_filter=$shard_suites; elif [[ "$shard" == b ]]; then test_filter="--skip $shard_suites"; fi
 
 # 통과 기록 재사용: 같은 작업 트리(추적 안 된 파일 포함)·모드·필터·기준·툴체인·DJC_ 환경 변수의 통과 기록이 있으면
 # 다시 돌리지 않는다. 같은 작업 트리의 전체 검사 통과는 --changed만 대신한다. --quick은 필터가 1개 이상 맞는지 봐야 하므로
@@ -95,7 +126,8 @@ reuse_environment=$(env | grep '^DJC_' | grep -vE '^DJC_(HOME|REKORDBOX_DIR|CHEC
 reuse_cover=$(print -r -- "v1|$reuse_tree|$(toolchain_id)|$reuse_environment" | /usr/bin/shasum -a 256 | cut -d ' ' -f1)
 # 릴리스 앱 빌드를 뺀 넓힌 --changed 통과를 인자 없는 전체 검사가 재사용하지 않게 키에 넣는다.
 reuse_key=$(print -r -- "v1|$mode|$test_filter|$plan_base|$reuse_cover|release=$release_build|usb=$usb_selftest" | /usr/bin/shasum -a 256 | cut -d ' ' -f1)
-if [[ -n "$reuse_tree" && "$mode" != stress ]] && (( ! no_reuse )) && [[ -f "$log_root/pass-history" ]]; then
+# 나눈 러너와 커버리지 합치기는 늘 돈다: 그 러너의 커버리지가 있어야 합치고, 전체 검사 통과로 대신할 수 없다.
+if [[ -n "$reuse_tree" && "$mode" != (stress|merge) && -z "$shard" ]] && (( ! no_reuse )) && [[ -f "$log_root/pass-history" ]]; then
     full_covers=0
     if [[ "$requested_mode" == changed ]]; then full_covers=1; fi
     reused=$(awk -F '\t' -v key="$reuse_key" -v cover="$reuse_cover" -v full_covers="$full_covers" '
@@ -224,7 +256,8 @@ finish() {
     fi
     echo "▸ 전체 종료: $((SECONDS - check_started))초, 종료코드 $code (로그: $log_dir)"
     print -r -- "$code" > "$log_dir/exit-code.txt"
-    if (( code == 0 )) && [[ -n "$reuse_tree" ]]; then
+    # 러너 하나(--shard)·커버리지 합치기는 전체 검사가 아니라서 통과 기록을 남기지 않는다(다음 실행이 재사용하면 안 된다).
+    if (( code == 0 )) && [[ -n "$reuse_tree" && -z "$shard" && "$mode" != merge ]]; then
         # 검사 중 파일을 고쳤다 되돌리면 시험하지 않은 트리가 통과로 남는다. 시작과 끝의 작업 트리 해시가 같을 때만 기록한다.
         local end_tree
         end_tree=$(python3 scripts/affected-tests.py --worktree-tree 2>/dev/null) || end_tree=""
@@ -268,6 +301,7 @@ print_summary() {
     local code=$1 title=$mode tests=""
     if [[ "$requested_mode" != "$mode" ]]; then title="$requested_mode → $mode"; fi
     if [[ "$requested_mode" == changed && "$plan_scope" == tests ]]; then title+=" (Suite ${plan_suites}/${plan_total_suites}개)"; fi
+    if [[ -n "$shard" ]]; then title+=" · 러너 $shard"; fi
     if [[ -f "$log_dir/test.log" ]]; then
         tests=$(awk '/Test run with [0-9]+ tests? / { for (i = 1; i <= NF; i++) if ($i == "with") { n += $(i + 1); break } }
             END { if (n) print n }' "$log_dir/test.log")
@@ -324,6 +358,8 @@ if (( release_build )); then release_setting=on; fi
         print -r -- "scope=$plan_scope"
     fi
     print -r -- "filter=${test_filter:-none}"
+    if [[ -n "$shard" ]]; then print -r -- "shard=$shard"; fi
+    if [[ "$mode" == merge ]]; then print -r -- "merge=$merge_folder"; fi
     print -r -- "debug=$debug_setting"
     print -r -- "release=$release_setting"
     print -r -- "cipher_stress=${DJC_CIPHER_STRESS-0}"
@@ -594,6 +630,42 @@ awk -v write_min="$write_min_files" -v only="$only" '
 
 fresh_profile() { rm -f "$PROF"; }
 
+# 나눈 실행(--shard): 러너 하나의 프로파일로는 목표를 판정할 수 없어 이번 시험의 프로파일만 남긴다(CI가 상대 러너에 넘기고 나중에 끝난 러너가 합친다).
+keep_profile() {
+    if [[ ! -f "$PROF" ]]; then print -r -- "커버리지 프로파일이 없습니다(이번 시험이 만들지 않음): $PROF" >&2; return 1; fi
+    cp "$PROF" "$log_dir/coverage-shard-$shard.profdata"
+    print -r -- "러너 $shard 프로파일: $log_dir/coverage-shard-$shard.profdata"
+}
+
+# --merge-coverage <폴더>: 폴더 아래 두 러너의 프로파일(coverage-shard-a·b.profdata)을 llvm-profdata로 합쳐 $PROF에 두고
+# 전체 검사와 같은 coverage로 판정한다(쓰기 80%·코어 60%). 합친 실행 수는 한 러너에서 전체 시험을 돈 것과 같다.
+# 시험 번들 실행 파일(.build/out/Products/Debug)은 합치는 러너가 빌드한 것을 읽는다. 두 러너는 같은 소스·도구 체인으로 모든 번들을 빌드한다.
+# 줄 단위 lcov를 합치는 방법은 쓰지 않는다: llvm-cov report는 함수별 줄을 더해 세어 lcov와 줄 수가 다르다(#426 실측).
+merge_coverage() {
+    local folder=$1 part found inputs=() objects
+    for part in a b; do
+        found=("$folder"/**/coverage-shard-$part.profdata(N.))
+        if (( ${#found} != 1 )); then
+            print -r -- "러너 ${part}의 프로파일(coverage-shard-${part}.profdata)이 ${folder} 아래에 ${#found}개입니다. 1개여야 합니다" >&2
+            return 1
+        fi
+        inputs+=("${found[1]}")
+        print -r -- "러너 $part 프로파일: ${found[1]}"
+    done
+    objects=(.build/out/Products/Debug/*Tests.xctest(N/))
+    if (( ! ${#objects} )); then print -r -- "커버리지를 읽을 시험 번들이 없습니다: .build/out/Products/Debug/*Tests.xctest" >&2; return 1; fi
+    mkdir -p "${PROF:h}"
+    rm -f "$PROF"
+    xcrun llvm-profdata merge -sparse "${inputs[@]}" -o "$PROF"
+    coverage
+}
+
+if [[ "$mode" == merge ]]; then
+    run_stage "커버리지 합치기·목표 검사(러너 a·b)" coverage merge_coverage "$merge_folder"
+    echo "▸ 통과: $mode"
+    exit 0
+fi
+
 if [[ "$mode" == changed ]]; then
     # 소스 타깃 전체(앱·CLI 제품 포함, 시험 제외)를 먼저 빌드한다: 고르지 않은 앱·CLI의 컴파일 오류를 통과로 남기지 않는다.
     # 시험 타깃은 고른 것만 빌드한다(#167 측정: DJCDomain 공개 API 변경 뒤 DJCDomainTests만 8초, 시험 타깃 전체 81초).
@@ -657,21 +729,24 @@ if [[ "$mode" == changed ]]; then
     exit 0
 fi
 
-# 모듈 경계 규칙(빚 목록 밖 위반·갚은 빚)은 빌드 전에 본다(몇 초).
-run_stage "모듈 경계 규칙(import·핵심부 API·빚 목록)" imports python3 scripts/check-imports.py
+# 모듈 경계 규칙(빚 목록 밖 위반·갚은 빚)은 빌드 전에 본다(몇 초). 나눈 실행에서는 가벼운 검사를 러너 b가 돈다.
+if [[ "$shard" != a ]]; then
+    run_stage "모듈 경계 규칙(import·핵심부 API·빚 목록)" imports python3 scripts/check-imports.py
+fi
 # 문서·지침(rules paths 글롭·링크)·훅·시험 지도도 빌드 전에 본다(십여 초). 파일·폴더를 옮기면 이것들이 함께 따라가야 하는데,
 # --changed가 Package.swift 등으로 전체로 넓히면 문서·훅 검사를 건너뛰어 깨진 rules paths를 놓쳤다(#167 H3c).
 # CI는 coverage 묶음이 돈다(release 묶음은 같은 커밋이라 건너뛴다). 넓힌 --changed는 바꾼 검사 스크립트의 회귀도 돈다.
-if [[ "$mode" == full || "$mode" == coverage ]]; then
+if [[ ( "$mode" == full || "$mode" == coverage ) && "$shard" != a ]]; then
     run_stage "문서 검사(check-docs)" docs python3 scripts/check-docs.py
     # 더한 줄 규칙의 기준: 넓힌 --changed는 그 기준, 전체 검사는 check-prose.py가 dev와의 merge-base를 구한다
     run_stage "문장 규칙(check-prose)" prose python3 scripts/check-prose.py ${plan_base:+--base} $plan_base
     run_stage "훅 검사(test-harness)" harness python3 scripts/test-harness.py --quiet
     run_stage "시험 지도 검사(test-map)" test-map python3 scripts/affected-tests.py --check-map
 fi
-if [[ "$requested_mode" == changed && " $plan_checks " == *" scripts "* ]]; then
+# 나눈 실행에서는 러너 a가 돈다(러너 b는 가벼운 검사를 돌고 시험이 더 길다).
+if [[ "$requested_mode" == changed && "$shard" != b && " $plan_checks " == *" scripts "* ]]; then
     run_stage "검사 스크립트 회귀" script-tests python3 scripts/test-check.py
-elif [[ "$requested_mode" == changed && " $plan_checks " == *" selection "* ]]; then
+elif [[ "$requested_mode" == changed && "$shard" != b && " $plan_checks " == *" selection "* ]]; then
     run_stage "안전 시험 선택 검사(실제 지도)" selection python3 scripts/test-check.py ${=plan_selection}
 fi
 # 디버그 앱·CLI·테스트를 같은 계측 설정으로 한 번 빌드해 설정 전환에 따른 재컴파일을 줄인다.
@@ -681,7 +756,20 @@ fi
 if (( release_build )); then
     run_stage "릴리스 앱 빌드" release-build swift build -c release --product DJCrate
 fi
-if [[ "$mode" == full || "$mode" == coverage ]]; then
+# 나눈 실행도 두 러너가 모든 시험 번들을 빌드한다(위 디버그·테스트 빌드): swift test는 고르지 않은 번들도 열어 본다(HAR-44).
+if [[ ( "$mode" == full || "$mode" == coverage ) && -n "$shard" ]]; then
+    if [[ "$shard" == a ]]; then
+        run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage
+    fi
+    fresh_profile
+    if [[ "$shard" == a ]]; then
+        run_stage "시험 실행 러너 a: RekordboxKitTests(빌드 생략)" test swift test --skip-build --enable-code-coverage --filter "$shard_suites"
+    else
+        run_stage "시험 실행 러너 b: RekordboxKitTests 밖(빌드 생략)" test swift test --skip-build --enable-code-coverage --skip "$shard_suites"
+    fi
+    run_stage "필터 결과(1개 이상 완료)" filter-result require_filtered_tests
+    run_stage "프로파일 남기기(러너 $shard)" keep-profile keep_profile
+elif [[ "$mode" == full || "$mode" == coverage ]]; then
     run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage
     fresh_profile
     run_stage "전체 테스트 실행·프로파일 수집(빌드 생략)" test swift test --skip-build --enable-code-coverage

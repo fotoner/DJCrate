@@ -2,6 +2,7 @@ name: 빌드·테스트
 
 # 릴리스가 아니면 바뀐 부분에 닿는 시험만 돈다(PR·dev 푸시: scripts/check.sh --changed).
 # 전체 검사(릴리스 앱 빌드·전체 시험·커버리지 목표)는 릴리스와 수동 실행에서만 돈다(docs/ci.md "CI 구성").
+# 전체로 넓힌 changed는 러너 두 대(verify의 a, verify-b의 b)에 나눠 돌고 나중에 끝나는 러너가 커버리지를 합쳐 목표를 본다(#426).
 on:
   push:
     branches: [dev, main, 'release/**']
@@ -33,7 +34,8 @@ jobs:
       fail-fast: false
       matrix:
         # 릴리스(main·release/* 푸시, main 대상·release/* PR)와 수동 실행: coverage·release(선택하면 stress)로 나눈 전체 검사.
-        # 그 밖(dev 푸시, dev·작업 브랜치 대상 PR): changed 하나.
+        # 그 밖(dev 푸시, dev·작업 브랜치 대상 PR): changed 하나. 넓힌 changed면 이 job이 러너 a다.
+        # 이 조건을 바꾸면 plan job의 if도 같이 바꾼다.
         mode: >-
           ${{ fromJSON(
           !(github.event_name == 'workflow_dispatch'
@@ -45,25 +47,43 @@ jobs:
     # macOS 27에서 테스트를 실행하는 호스티드 이미지. 근거·제약은 docs/ci.md.
     runs-on: xcode-27
     # 검사 단계 제한(45분)보다 길게 두어 요약·로그 보존·캐시 저장이 돈다. 멈춘 시험은 check.sh가 5분 만에 끝낸다.
-    # 캐시 없이 한 러너에서 전체로 넓힌 changed가 가장 길다(예상 30~35분).
-    timeout-minutes: 55
-    defaults:
+    # 넓힌 changed 러너는 시험 뒤 찾기·받기·대조·합치기(15분)도 끝내야 한다: 검사 45 + 회귀 10 + 합치기 15 + 뒤처리 10 = 80분.
+    timeout-minutes: ${{ matrix.mode == 'changed' && 80 || 55 }}
+    defaults: &verify-defaults
       run:
         shell: bash
+    # 넓힌 실행에서 상대 러너의 프로파일을 찾고(산출물·job 나열) 받는다. 앞 시도의 산출물은 REST API로만 받을 수 있다.
+    permissions: &shard-permissions
+      actions: read
+      contents: read
+    outputs:
+      # 넓힌 changed를 나눠 돌았으면 a(빈 값이면 나누지 않음). 마지막 집계 job이 러너 b·합치기를 요구할지 정한다.
+      shard: ${{ steps.check.outputs.shard }}
+      # 실제로 쓴 비교 기준. 나눈 실행이면 마지막 집계 job이 plan·러너 b의 기준과 같은지 본다.
+      base: ${{ steps.base.outputs.base }}
+      # 이 러너가 올린 프로파일의 artifact ID와 그 시도. 실패한 job만 다시 돌려도 다시 돌지 않은 job의 출력은 앞 시도 그대로다.
+      profile-artifact: ${{ steps.shard-profile.outputs.artifact-id }}
+      run-attempt: ${{ github.run_attempt }}
+      # 이 러너가 합쳐 목표를 통과했으면 합친 두 프로파일의 ID(러너 a,러너 b). 마지막 집계 job이 이번 두 프로파일과 같은지 본다.
+      merged: ${{ steps.merge.outputs.merged }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
       CHECK_MODE: ${{ matrix.mode }}
       # changed·coverage·stress는 같은 계측 디버그 빌드(--enable-code-coverage)라 캐시를 나눠 쓴다.
       CACHE_FAMILY: ${{ matrix.mode == 'release' && 'release' || 'debug-coverage' }}
+      # 넓힌 changed에서 이 러너가 맡는 몫(scripts/check.sh --shard). 좁힌 changed와 릴리스 검사는 쓰지 않는다.
+      WIDE_SHARD: a
     steps:
-      - name: 소스 받기
+      - &checkout-step
+        name: 소스 받기
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # changed는 비교 기준(PR 기준 브랜치·푸시 앞 끝)이 있어야 하므로 기록을 모두 받는다.
           fetch-depth: ${{ matrix.mode != 'changed' && 1 || 0 }}
           persist-credentials: false
 
-      - name: 실행 환경 확인
+      - &toolchain-step
+        name: 실행 환경 확인
         id: toolchain
         run: |
           {
@@ -87,7 +107,10 @@ jobs:
             echo "DJC_CHECK_LOG_ROOT=$RUNNER_TEMP/djc-check-logs"
           } >> "$GITHUB_ENV"
 
-      - name: 비교 기준·범위 정하기
+      # plan job(러너 b를 띄울지)과 러너 b도 이 단계를 돈다. 러너 b(FROM_PLAN=true)는 기준을 다시 구하지 않고 plan의 기준을 쓴다.
+      # 다시 구하면 그 사이 대상 브랜치가 움직였을 때 다른 기준으로 변경 줄 검사를 할 수 있다. 러너 a는 기다리지 않고 스스로 구한다.
+      - &base-step
+        name: 비교 기준·범위 정하기
         id: base
         if: matrix.mode == 'changed'
         env:
@@ -96,7 +119,20 @@ jobs:
           BEFORE: ${{ github.event.before }}
           FORCED: ${{ github.event.forced }}
         run: |
-          found=$(scripts/ci-base.sh)
+          if [[ "${FROM_PLAN:-}" == true ]]; then
+            if [[ -z "$PLANNED_BASE" && -z "$PLANNED_REASON" ]]; then
+              echo '::error::plan의 비교 기준을 받지 못했습니다(기준·이유 모두 빈 값). plan job의 출력을 확인하세요.'
+              exit 1
+            fi
+            if [[ -n "$PLANNED_BASE" ]] && ! git cat-file -e "$PLANNED_BASE^{commit}" 2>/dev/null; then
+              echo "::error::plan이 구한 비교 기준 ${PLANNED_BASE:0:12}이(가) 받은 기록에 없습니다. 모든 job을 다시 실행하세요."
+              exit 1
+            fi
+            echo "▸ plan이 구한 비교 기준을 씁니다: ${PLANNED_BASE:-없음 — $PLANNED_REASON}"
+            found=$(printf 'base=%s\nreason=%s' "$PLANNED_BASE" "$PLANNED_REASON")
+          else
+            found=$(scripts/ci-base.sh)
+          fi
           printf '%s\n' "$found" | tee -a "$GITHUB_OUTPUT"
           base=$(printf '%s\n' "$found" | sed -n 's/^base=//p')
           if [[ -z "$base" ]]; then
@@ -109,9 +145,13 @@ jobs:
                   python3 -c 'import json, sys; print(json.load(sys.stdin)["scope"])') || scope=full
           echo "scope=$scope" | tee -a "$GITHUB_OUTPUT"
 
-      - name: SwiftPM 빌드 캐시 받기
+      # 러너 b는 넓힌 실행일 때만 캐시를 받는다(좁히면 바로 끝난다). 저장은 러너 a만 한다(캐시 계열은 그대로).
+      - &cache-restore-step
+        name: SwiftPM 빌드 캐시 받기
         id: cache
-        if: steps.base.outputs.scope != 'none' && (github.event_name != 'workflow_dispatch' || inputs.use_cache)
+        if: >-
+          steps.base.outputs.scope != 'none' && (env.WIDE_SHARD == 'a' || steps.base.outputs.scope == 'full')
+          && (github.event_name != 'workflow_dispatch' || inputs.use_cache)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
@@ -122,16 +162,19 @@ jobs:
 
       # 체크아웃이 모든 파일의 수정 시각을 새로 매겨서, 받은 .build가 있어도 거의 전부 다시 컴파일했다(로컬 74초 → 되돌리면 8초).
       # 캐시를 만든 실행과 내용이 같은 파일만 그때 시각으로 되돌린다. 바뀐 파일은 새 시각 그대로 다시 컴파일한다.
-      - name: 소스 수정 시각 되돌리기
+      - &mtimes-step
+        name: 소스 수정 시각 되돌리기
         if: steps.cache.outputs.cache-matched-key != ''
         run: python3 scripts/ci-mtimes.py restore
 
-      - name: 분담한 검사 실행
+      - &check-step
+        name: 분담한 검사 실행
         id: check
         timeout-minutes: 45
         env:
           CHANGED_BASE: ${{ steps.base.outputs.base }}
           BASE_REASON: ${{ steps.base.outputs.reason }}
+          SCOPE: ${{ steps.base.outputs.scope }}
         run: |
           started=$SECONDS
           finish_check() {
@@ -140,29 +183,278 @@ jobs:
             exit "$code"
           }
           trap finish_check EXIT
+          log="$RUNNER_TEMP/djc-check.log"
+          : > "$log"
           echo "▸ CI 검사 시작: $CHECK_MODE ($(date -u +%Y-%m-%dT%H:%M:%SZ))"
           case "$CHECK_MODE" in
             changed)
+              # 넓힌 실행은 러너 a(이 job)·b(verify-b)가 나눠 돈다. 넓힘 판정은 위 범위(scripts/ci-base.sh·affected-tests.py)다.
+              shard_arguments=()
+              if [[ "$SCOPE" == full ]]; then
+                shard_arguments=(--shard "$WIDE_SHARD")
+                echo "shard=$WIDE_SHARD" >> "$GITHUB_OUTPUT"
+                echo "▸ 넓힌 실행을 러너 두 대에 나눕니다: 이 러너는 $WIDE_SHARD(scripts/check.sh --shard $WIDE_SHARD)" | tee -a "$log"
+              elif [[ "$WIDE_SHARD" == b ]]; then
+                echo "▸ 넓히지 않은 실행이라 러너 b는 할 일이 없습니다(범위: ${SCOPE:-없음}). 러너 a가 고른 시험을 돕니다" | tee -a "$log"
+                exit 0
+              fi
               if [[ -n "$CHANGED_BASE" ]]; then
-                scripts/check.sh --changed --base "$CHANGED_BASE" 2>&1 | tee "$RUNNER_TEMP/djc-check.log"
+                scripts/check.sh --changed --base "$CHANGED_BASE" "${shard_arguments[@]}" 2>&1 | tee -a "$log"
               else
                 # 넓힌 --changed처럼 릴리스 앱 빌드는 빼고(릴리스 검사의 몫) 전체 시험·커버리지를 돈다.
-                echo "▸ 전체 검사로 넓힙니다(릴리스 앱 빌드 뺌): $BASE_REASON" | tee "$RUNNER_TEMP/djc-check.log"
-                scripts/check.sh --coverage 2>&1 | tee -a "$RUNNER_TEMP/djc-check.log"
-                echo "▸ 릴리스 빌드는 릴리스 검사에서 합니다(scripts/check.sh·--release)" | tee -a "$RUNNER_TEMP/djc-check.log"
+                echo "▸ 전체 검사로 넓힙니다(릴리스 앱 빌드 뺌): $BASE_REASON" | tee -a "$log"
+                scripts/check.sh --coverage "${shard_arguments[@]}" 2>&1 | tee -a "$log"
+                echo "▸ 릴리스 빌드는 릴리스 검사에서 합니다(scripts/check.sh·--release)" | tee -a "$log"
               fi ;;
-            coverage) scripts/check.sh --coverage 2>&1 | tee "$RUNNER_TEMP/djc-check.log" ;;
-            release) scripts/check.sh --release 2>&1 | tee "$RUNNER_TEMP/djc-check.log" ;;
-            stress) scripts/check.sh --stress 2>&1 | tee "$RUNNER_TEMP/djc-check.log" ;;
+            coverage) scripts/check.sh --coverage 2>&1 | tee -a "$log" ;;
+            release) scripts/check.sh --release 2>&1 | tee -a "$log" ;;
+            stress) scripts/check.sh --stress 2>&1 | tee -a "$log" ;;
             *) echo "::error::알 수 없는 검사 모드: $CHECK_MODE"; exit 2 ;;
           esac
 
       # 검사 스크립트 회귀는 PR·dev 푸시에서 스크립트가 바뀔 때 --changed가 돈다. 릴리스는 짧은 release 러너에서 한 번 더 돈다.
       # 비교 기준이 없어 전체 검사로 넓힌 changed도 돈다: 인자 없는 check.sh는 이것을 돌지 않아 --changed보다 좁아진다.
+      # 넓힌 changed를 나누면 러너 a(이 job)가 돈다(scripts/check.sh --shard a와 같다).
       - name: 검사 스크립트 회귀
         if: matrix.mode == 'release' || (matrix.mode == 'changed' && steps.base.outputs.base == '')
         timeout-minutes: 10
         run: python3 scripts/test-check.py 2>&1 | tee "$RUNNER_TEMP/djc-script-tests.log"
+
+      # 합치는 러너는 상대 러너의 프로파일을 자기 시험 번들로 읽는다. 두 러너가 다른 Xcode 이미지에서 돌면 맞지 않을 수 있어
+      # 캐시 키에 쓰는 도구 체인 지문을 프로파일 옆에 남긴다. 합치는 러너가 자기 지문과 상대 지문을 대조한다.
+      - &shard-toolchain-step
+        name: 러너 도구 체인 기록
+        if: steps.check.outcome == 'success' && steps.check.outputs.shard != ''
+        env:
+          SHARD: ${{ steps.check.outputs.shard }}
+          TOOLCHAIN_KEY: ${{ steps.toolchain.outputs.cache-key }}
+        run: |
+          mkdir -p "$DJC_CHECK_LOG_ROOT"
+          printf '%s\n' "$TOOLCHAIN_KEY" > "$DJC_CHECK_LOG_ROOT/coverage-shard-$SHARD.toolchain"
+          echo "러너 $SHARD 도구 체인: $TOOLCHAIN_KEY"
+
+      # 나눈 러너의 커버리지 프로파일과 도구 체인 기록을 상대 러너에 넘긴다. 실패한 러너는 넘기지 않는다(합치지도 않는다).
+      # 이름의 시도 번호는 상대 러너가 이번 시도의 것만 고르는 데 쓴다. 마지막 집계 job은 이 단계의 artifact ID로 대조한다.
+      - &shard-coverage-step
+        name: 러너 프로파일 넘기기
+        id: shard-profile
+        if: steps.check.outcome == 'success' && steps.check.outputs.shard != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-shard-${{ steps.check.outputs.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/djc-check-logs/**/coverage-shard-*.profdata
+            ${{ runner.temp }}/djc-check-logs/coverage-shard-*.toolchain
+          retention-days: 1
+          if-no-files-found: error
+
+      # 합치기는 나중에 끝나는 러너가 한다. 자기 프로파일을 올린 뒤 같은 실행에서 상대 러너의 프로파일을 찾는다.
+      # upload-artifact v4는 올린 즉시 REST API에 나열한다. 올리기가 찾기보다 먼저라 두 러너가 함께 끝나도 적어도 하나는 상대 것을 본다.
+      # 상대 job이 이번 시도에 있으면 이번 시도의 프로파일만 쓴다. 돌고 있으면 3분까지 기다리고, 끝났는데 안 보이면 1분 다시 본다.
+      # 부분 재실행에서 앞 시도 결과를 그대로 쓰는 job(이번 시도가 시작되기 전에 끝남)이면 그 job이 실제로 돈 시도의 프로파일만 쓴다.
+      - &partner-step
+        name: 상대 러너 프로파일 찾기
+        id: partner
+        if: steps.shard-profile.outputs.artifact-id != ''
+        # 돌고 있는 상대 기다림 3분 + 늦게 보이는 프로파일 다시 조회 1분 + API 호출
+        timeout-minutes: 6
+        env:
+          SHARD: ${{ steps.check.outputs.shard }}
+          PARTNER_JOB: ${{ env.WIDE_SHARD == 'a' && '검사 (changed, 러너 b)' || '검사 (changed)' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY' 2>&1 | tee -a "$RUNNER_TEMP/djc-check.log"
+          import json, os, shutil, subprocess, sys, time
+          from pathlib import Path
+
+          shard = os.environ["SHARD"]
+          partner = "b" if shard == "a" else "a"
+          run_id = os.environ["GITHUB_RUN_ID"]
+          attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+          api = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
+
+
+          def fail(message):
+              print(f"::error::{message}", flush=True)
+              sys.exit(1)
+
+
+          def get(path):
+              # 토큰은 명령줄에 두지 않고 표준 입력으로 넘긴다
+              result = subprocess.run(["curl", "-fsSL", "--retry", "3", "-H", "@-", "-H", "Accept: application/vnd.github+json",
+                                       api + path], input=f"Authorization: Bearer {os.environ['GH_TOKEN']}\n",
+                                      capture_output=True, text=True)
+              if result.returncode != 0:
+                  fail(f"GitHub API {path} 호출이 실패했습니다(종료코드 {result.returncode}). 이 job을 다시 실행하세요")
+              return json.loads(result.stdout)
+
+
+          def listed(path, key):
+              items, page = [], 1
+              while True:
+                  batch = get(f"{path}?per_page=100&page={page}")[key]
+                  items += batch
+                  if len(batch) < 100:
+                      return items
+                  page += 1
+
+
+          prefix = f"coverage-shard-{partner}-{run_id}-"
+          name = os.environ["PARTNER_JOB"]
+          # 산출물 목록이 늦게 보일 수 있어 다시 조회한다. 돌고 있는 상대는 끝나기를 기다리고(기본 18×10초=3분),
+          # 성공으로 끝난 상대의 프로파일이 안 보이면 몇 번 더 본다(기본 6×10초=1분). 상한을 넘기면 합치지 않는다(집계 job이 막는다).
+          poll = float(os.environ.get("PARTNER_POLL_SECONDS", "10"))
+          wait_polls = int(os.environ.get("PARTNER_WAIT_POLLS", "18"))
+          missing_polls = int(os.environ.get("PARTNER_MISSING_POLLS", "6"))
+
+
+          def profiles():
+              found = {}
+              for artifact in listed("/artifacts", "artifacts"):
+                  suffix = artifact["name"][len(prefix):]
+                  if artifact["name"].startswith(prefix) and suffix.isdigit() and not artifact.get("expired"):
+                      found[int(suffix)] = artifact["id"]
+              return found
+
+
+          def origin_attempt(job_started):
+              # 앞 시도에서 복사된 job은 이번 시도 번호(run_attempt)로 나오지만 시작 시각은 실제로 돈 시도의 것이다.
+              # 그 시각 전에 시작한 가장 나중 시도가 그 job이 돈 시도다(GitHub는 그 시도의 출력을 그대로 쓴다)
+              if not job_started:
+                  return None
+              for number in range(attempt - 1, 0, -1):
+                  if get(f"/attempts/{number}")["run_started_at"] <= job_started:
+                      return number
+              return None
+
+
+          started = get(f"/attempts/{attempt}")["run_started_at"]
+          waited = missing = 0
+          while True:
+              found = profiles()
+              if attempt in found:
+                  chosen = attempt
+                  print(f"▸ 러너 {partner}의 이번 시도 프로파일이 있습니다. 이 러너({shard})가 합칩니다")
+                  break
+              jobs = [job for job in listed(f"/attempts/{attempt}/jobs", "jobs")
+                      if job["name"] == name or job["name"].startswith(name + " (")]
+              if len(jobs) > 1:
+                  print(f"▸ 러너 {partner} job이 이번 시도 목록에 {len(jobs)}개라 합치지 않습니다. 마지막 집계 job이 판정합니다")
+                  sys.exit(0)
+              job = jobs[0] if jobs else {"status": "목록에 없음"}
+              state = f"{job['status']}/{job.get('conclusion') or '-'}"
+              if job["status"] == "completed" and job.get("completed_at") and job["completed_at"] < started:
+                  # 앞 시도 결과를 그대로 쓰는 job이다(부분 재실행). 그 job이 실제로 돈 시도의 프로파일만 쓴다
+                  if job.get("conclusion") != "success":
+                      print(f"▸ 러너 {partner}는 앞 시도 결과({state})를 그대로 쓰는 job이라 합치지 않습니다. 실패한 job을 다시 실행하세요")
+                      sys.exit(0)
+                  origin = origin_attempt(job.get("started_at"))
+                  if origin is None:
+                      fail(f"러너 {partner}가 앞 시도 결과를 그대로 쓰는데 그 시도를 알 수 없습니다(시작 {job.get('started_at')}). "
+                           "모든 job을 다시 실행하세요")
+                  if origin not in found:
+                      fail(f"러너 {partner}는 시도 {origin}의 결과를 그대로 쓰는데 그 시도 프로파일({prefix}{origin})이 없습니다. "
+                           "보존 기간(1일)이 지났거나 지워졌을 수 있으니 모든 job을 다시 실행하세요")
+                  chosen = origin
+                  print(f"▸ 러너 {partner}는 시도 {chosen}의 결과를 그대로 씁니다(부분 재실행). 그 프로파일로 이 러너({shard})가 합칩니다")
+                  break
+              # 이번 시도의 job이다. 앞 시도의 프로파일은 쓰지 않는다
+              if job["status"] != "completed":
+                  if waited < wait_polls:
+                      if waited == 0:
+                          print(f"▸ 러너 {partner}가 이번 시도에서 아직 돌고 있습니다({state}). 끝나기를 최대 {wait_polls * poll:.0f}초 기다립니다")
+                      waited += 1
+                      time.sleep(poll)
+                      continue
+                  print(f"▸ 러너 {partner}가 이번 시도에서 아직 돌고 있습니다({state}). 기다림 상한이 지나 합치지 않습니다. "
+                        f"러너 {partner}가 끝나며 합칩니다")
+                  sys.exit(0)
+              if job.get("conclusion") == "success":
+                  if missing < missing_polls:
+                      missing += 1
+                      time.sleep(poll)
+                      continue
+                  print(f"▸ 러너 {partner}가 이번 시도에서 끝났지만({state}) 프로파일이 {missing_polls}번 다시 찾아도 보이지 않습니다. "
+                        f"러너 {partner}가 이 러너의 프로파일로 합칩니다(마지막 집계 job이 판정합니다)")
+                  sys.exit(0)
+              print(f"▸ 러너 {partner}가 이번 시도에서 프로파일 없이 끝났습니다({state}). 합치지 않습니다(마지막 집계 job이 실패로 봅니다)")
+              sys.exit(0)
+
+          own = Path(os.environ["RUNNER_TEMP"]) / "coverage-shards" / "own"
+          own.mkdir(parents=True, exist_ok=True)
+          for file_name in (f"coverage-shard-{shard}.profdata", f"coverage-shard-{shard}.toolchain"):
+              files = sorted(Path(os.environ["DJC_CHECK_LOG_ROOT"]).rglob(file_name))
+              if len(files) != 1:
+                  fail(f"이 러너의 {file_name}이(가) {len(files)}개입니다. 1개여야 합니다")
+              shutil.copy2(files[0], own / file_name)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"partner-artifact={found[chosen]}\npartner-attempt={chosen}\n")
+          print(f"▸ 합칠 상대 프로파일: 러너 {partner} {found[chosen]}(시도 {chosen}), 이번 시도 {attempt}")
+          PY
+
+      - &partner-download-step
+        name: 상대 러너 프로파일 받기
+        if: steps.partner.outputs.partner-artifact != ''
+        timeout-minutes: 3
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ steps.partner.outputs.partner-artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/coverage-shards/partner
+
+      # 상대 러너의 프로파일을 이 러너의 시험 번들로 읽으므로 두 러너의 도구 체인이 같아야 한다.
+      - &toolchain-compare-step
+        name: 도구 체인 대조
+        if: steps.partner.outputs.partner-artifact != ''
+        timeout-minutes: 1
+        env:
+          MERGE_TOOLCHAIN: ${{ steps.toolchain.outputs.cache-key }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          keys=()
+          for part in a b; do
+            files=()
+            while IFS= read -r -d '' file; do files+=("$file"); done < <(
+              find "$RUNNER_TEMP/coverage-shards" -type f -name "coverage-shard-$part.toolchain" -print0)
+            (( ${#files[@]} == 1 )) ||
+              fail "러너 ${part}의 도구 체인 기록(coverage-shard-${part}.toolchain)이 ${#files[@]}개입니다. 1개여야 합니다"
+            key=$(< "${files[0]}")
+            [[ -n "$key" ]] || fail "러너 ${part}의 도구 체인 기록이 비었습니다"
+            echo "러너 $part 도구 체인: $key"
+            keys+=("$key")
+          done
+          echo "합치는 러너 도구 체인: $MERGE_TOOLCHAIN"
+          [[ "${keys[0]}" == "${keys[1]}" ]] ||
+            fail "러너 a와 b의 도구 체인이 다릅니다(a ${keys[0]}, b ${keys[1]}). 프로파일이 번들과 맞지 않을 수 있으니 모든 job을 다시 실행하세요"
+          [[ "${keys[0]}" == "$MERGE_TOOLCHAIN" ]] ||
+            fail "합치는 러너의 도구 체인이 프로파일 기록과 다릅니다(기록 ${keys[0]}, 이 러너 $MERGE_TOOLCHAIN). 모든 job을 다시 실행하세요"
+          echo "도구 체인 일치: 러너 a·b ${keys[0]}"
+
+      # 두 러너의 프로파일을 llvm-profdata로 합쳐 전체 검사와 같은 커버리지 보고·목표(쓰기 80%·코어 60%)를 본다
+      # (scripts/check.sh --merge-coverage). 시험 번들은 이 러너가 빌드한 것을 읽는다(두 러너 모두 번들을 모두 빌드한다, HAR-44).
+      - &merge-step
+        name: 커버리지 합치기·목표 검사(러너 a·b)
+        id: merge
+        if: steps.partner.outputs.partner-artifact != ''
+        # 실측 5초(실행 46636366278). 넉넉히 두되 job 제한 계산(위)에 든다
+        timeout-minutes: 5
+        env:
+          SHARD: ${{ steps.check.outputs.shard }}
+          OWN_PROFILE: ${{ steps.shard-profile.outputs.artifact-id }}
+          PARTNER_PROFILE: ${{ steps.partner.outputs.partner-artifact }}
+          PARTNER_ATTEMPT: ${{ steps.partner.outputs.partner-attempt }}
+        run: |
+          scripts/check.sh --merge-coverage "$RUNNER_TEMP/coverage-shards" 2>&1 | tee -a "$RUNNER_TEMP/djc-check.log"
+          if [[ "$SHARD" == a ]]; then
+            merged="$OWN_PROFILE,$PARTNER_PROFILE"
+            pair="러너 a $OWN_PROFILE(시도 $GITHUB_RUN_ATTEMPT)·러너 b $PARTNER_PROFILE(시도 $PARTNER_ATTEMPT)"
+          else
+            merged="$PARTNER_PROFILE,$OWN_PROFILE"
+            pair="러너 a $PARTNER_PROFILE(시도 $PARTNER_ATTEMPT)·러너 b $OWN_PROFILE(시도 $GITHUB_RUN_ATTEMPT)"
+          fi
+          echo "merged=$merged" >> "$GITHUB_OUTPUT"
+          echo "▸ 커버리지 합침: 러너 ${SHARD}가 합쳐 목표를 통과했습니다($pair)" | tee -a "$RUNNER_TEMP/djc-check.log"
 
       # actions/cache의 자동 저장은 잡이 성공할 때만 돌아서 실패가 이어지면 캐시가 생기지 않았다. 시험이 실패해도 빌드는 남긴다.
       - name: 캐시 저장 준비(프로파일 빼기·수정 시각 기록)
@@ -187,17 +479,19 @@ jobs:
           path: .build
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      - name: 검증 결과 요약
+      - &summary-step
+        name: 검증 결과 요약
         if: always()
         env:
           CHECK_OUTCOME: ${{ steps.check.outcome }}
+          CHECK_SHARD: ${{ steps.check.outputs.shard }}
           CHANGED_BASE: ${{ steps.base.outputs.base }}
           BASE_REASON: ${{ steps.base.outputs.reason }}
           CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
           CACHE_MATCHED: ${{ steps.cache.outputs.cache-matched-key }}
         run: |
           {
-            echo "## $CHECK_MODE 검사"
+            echo "## $CHECK_MODE 검사${CHECK_SHARD:+ (러너 $CHECK_SHARD)}"
             echo "검증 단계 결과: $CHECK_OUTCOME ($CHECK_MODE)"
             if [[ "$CHECK_MODE" == changed ]]; then
               echo "비교 기준: ${CHANGED_BASE:-없음 — $BASE_REASON. 전체 검사로 넓힘}"
@@ -207,18 +501,20 @@ jobs:
             if [[ -f "$RUNNER_TEMP/djc-check.log" ]]; then
               # 고른 범위(--changed)와 check.sh 끝 요약 블록(멈춤이면 끝나지 않은 시험·스택 포함)
               perl -pe 's/\e\[[0-9;?]*[ -\/]*[@-~]//g' "$RUNNER_TEMP/djc-check.log" |
-                awk '/^(범위|기준|넓힘|필터): |^▸ 전체 검사로 넓힙니다/ || /목표 [0-9]+%/ { print } /^── 검사 요약 ──/ { on = 1 } on { print }' || true
+                awk '/^(범위|기준|넓힘|필터): |^▸ (전체 검사로 넓힙니다|넓힌 실행을|넓히지 않은 실행이라|러너 [ab]|합칠 상대|커버리지 합침)/ || /목표 [0-9]+%/ { print } /^── 검사 요약 ──/ { on = 1 } on { print }' || true
             else
               echo '검증을 시작하지 못했습니다. 앞 단계의 로그를 확인하세요.'
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 검사 로그 보존
+      - &logs-step
+        name: 검사 로그 보존
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: check-logs-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          # 러너 b는 이름 끝에 -b를 붙인다(같은 실행 안에서 artifact 이름이 겹치면 올리지 못한다).
+          name: check-logs-${{ matrix.mode }}${{ env.WIDE_SHARD == 'b' && '-b' || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/djc-toolchain.txt
             ${{ runner.temp }}/djc-script-tests.log
@@ -229,20 +525,127 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  # 기존 필수 체크 이름을 유지한다. 그 실행의 모든 검사(changed 하나, 또는 릴리스의 coverage·release·선택한 stress)가
-  # 성공해야 통과한다. 실패·취소·미실행은 통과시키지 않는다.
+  # 러너 b를 띄울지 정한다. 좁힌 changed가 macOS 러너를 하나 더 띄우지 않게 Ubuntu에서 범위만 본다.
+  # 러너 a(verify)는 이 job을 기다리지 않는다(좁힌 실행이 늦어지지 않는다). 판정은 verify·러너 b가 각자 다시 하고
+  # 마지막 집계 job이 서로 맞는지 본다. 판정을 못 하면(scope=full로 떨어지면) 러너 b가 떠서 스스로 범위를 보고 끝난다.
+  plan:
+    name: 넓힘 판정(러너 b)
+    # verify의 matrix가 changed 하나일 때와 같은 조건이다.
+    if: >-
+      !(github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))
+      || (github.event_name == 'pull_request' && (github.base_ref == 'main' || startsWith(github.head_ref, 'release/'))))
+    strategy:
+      matrix:
+        mode: [changed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults: *verify-defaults
+    outputs:
+      split: ${{ steps.base.outputs.scope == 'full' }}
+      # 러너 b가 그대로 쓰고 마지막 집계 job이 러너 a의 기준과 대조한다.
+      base: ${{ steps.base.outputs.base }}
+      reason: ${{ steps.base.outputs.reason }}
+    steps:
+      - *checkout-step
+      - *base-step
+
+  # 넓힌 changed의 러너 b: RekordboxKitTests 밖의 시험과 모듈 경계·문서·훅·시험 지도 검사(scripts/check.sh --shard b).
+  # 캐시는 받기만 한다. 넓히지 않았다고 스스로 판정하면 아무것도 하지 않고 끝난다. 러너 a보다 나중에 끝나면 커버리지를 합친다.
+  verify-b:
+    name: 검사 (changed, 러너 b)
+    needs: plan
+    if: needs.plan.outputs.split == 'true'
+    strategy:
+      matrix:
+        mode: [changed]
+    runs-on: xcode-27
+    # 러너 a의 changed 제한과 같다(검사 45 + 회귀 10 + 합치기 15 + 뒤처리 10)
+    timeout-minutes: 80
+    defaults: *verify-defaults
+    permissions: *shard-permissions
+    outputs:
+      shard: ${{ steps.check.outputs.shard }}
+      base: ${{ steps.base.outputs.base }}
+      profile-artifact: ${{ steps.shard-profile.outputs.artifact-id }}
+      run-attempt: ${{ github.run_attempt }}
+      merged: ${{ steps.merge.outputs.merged }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
+      CHECK_MODE: ${{ matrix.mode }}
+      CACHE_FAMILY: debug-coverage
+      WIDE_SHARD: b
+      # 비교 기준은 plan이 구한 값을 그대로 쓴다(비교 기준 단계).
+      FROM_PLAN: 'true'
+      PLANNED_BASE: ${{ needs.plan.outputs.base }}
+      PLANNED_REASON: ${{ needs.plan.outputs.reason }}
+    steps:
+      - *checkout-step
+      - *toolchain-step
+      - *base-step
+      - *cache-restore-step
+      - *mtimes-step
+      - *check-step
+      - *shard-toolchain-step
+      - *shard-coverage-step
+      - *partner-step
+      - *partner-download-step
+      - *toolchain-compare-step
+      - *merge-step
+      - *summary-step
+      - *logs-step
+
+  # 기존 필수 체크 이름을 유지한다. 그 실행의 모든 검사(changed 하나 또는 넓힌 changed의 plan·러너 a·b와 커버리지 합치기,
+  # 또는 릴리스의 coverage·release·선택한 stress)가 성공해야 통과한다. 실패·취소·미실행은 통과시키지 않는다.
+  # 러너 a가 나누지 않은 실행에서는 plan의 실패·취소·건너뜀이 결과를 바꾸지 않는다(plan은 러너 b를 띄울지만 정한다).
   check:
     name: 빌드·테스트·커버리지
-    needs: verify
+    needs: [plan, verify, verify-b]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: 모든 필수 검사 성공 확인
         env:
+          PLAN_RESULT: ${{ needs.plan.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
+          SHARD_B_RESULT: ${{ needs.verify-b.result }}
+          SHARD_A: ${{ needs.verify.outputs.shard }}
+          SHARD_B: ${{ needs.verify-b.outputs.shard }}
+          PLAN_BASE: ${{ needs.plan.outputs.base }}
+          VERIFY_BASE: ${{ needs.verify.outputs.base }}
+          SHARD_B_BASE: ${{ needs.verify-b.outputs.base }}
+          PROFILE_A: ${{ needs.verify.outputs.profile-artifact }}
+          PROFILE_B: ${{ needs.verify-b.outputs.profile-artifact }}
+          MERGED_A: ${{ needs.verify.outputs.merged }}
+          MERGED_B: ${{ needs.verify-b.outputs.merged }}
         run: |
-          if [[ "$VERIFY_RESULT" != success ]]; then
-            echo "::error::필수 검사 결과: $VERIFY_RESULT"
-            exit 1
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$VERIFY_RESULT" == success ]] || fail "필수 검사 결과: $VERIFY_RESULT"
+          if [[ "$SHARD_A" == a ]]; then
+            # 러너 a는 RekordboxKitTests만 돌았다. 나머지 시험과 커버리지 목표가 빠지면 통과시키지 않는다.
+            [[ "$PLAN_RESULT" == success ]] || fail "넓힘 판정(plan) 결과: $PLAN_RESULT"
+            [[ "$SHARD_B_RESULT" == success && "$SHARD_B" == b ]] ||
+              fail "넓힌 실행인데 러너 b가 나머지 시험을 돌지 않았습니다(결과: $SHARD_B_RESULT, 러너: ${SHARD_B:-없음}). plan과 러너 a의 범위 판정이 다른지 보세요"
+            # 러너 b는 plan의 기준을 쓴다. 러너 a가 스스로 구한 기준이 다르면 두 러너가 다른 변경을 본 것이다.
+            [[ "$VERIFY_BASE" == "$PLAN_BASE" && "$SHARD_B_BASE" == "$PLAN_BASE" ]] ||
+              fail "비교 기준이 job마다 다릅니다(plan ${PLAN_BASE:-없음}, 러너 a ${VERIFY_BASE:-없음}, 러너 b ${SHARD_B_BASE:-없음}). 그 사이 대상 브랜치가 움직였을 수 있으니 모든 job을 다시 실행하세요"
+            echo "비교 기준 일치: ${PLAN_BASE:-없음}(plan·러너 a·러너 b)"
+            # 합치기는 나중에 끝난 러너가 한다. 적어도 한 러너가 이번 두 프로파일(job 출력의 ID)을 합쳐 목표를 통과해야 한다.
+            # 부분 재실행에서 다시 돌지 않은 러너의 merged는 앞 시도 값이라, 이번 프로파일 쌍과 다르면 세지 않는다.
+            [[ "$PROFILE_A" =~ ^[0-9]+$ && "$PROFILE_B" =~ ^[0-9]+$ ]] ||
+              fail "러너 프로파일 artifact ID를 넘겨받지 못했습니다(러너 a ${PROFILE_A:-없음}, 러너 b ${PROFILE_B:-없음})"
+            want="$PROFILE_A,$PROFILE_B"
+            by=()
+            [[ "$MERGED_A" == "$want" ]] && by+=(a)
+            [[ "$MERGED_B" == "$want" ]] && by+=(b)
+            (( ${#by[@]} )) ||
+              fail "이번 두 프로파일(러너 a ${PROFILE_A}·러너 b ${PROFILE_B})을 합쳐 판정한 러너가 없습니다(러너 a 합침: ${MERGED_A:-없음}, 러너 b 합침: ${MERGED_B:-없음}). 러너 로그의 '상대 러너 프로파일 찾기'를 보고 모든 job을 다시 실행하세요"
+            who="${by[*]}"
+            echo "커버리지 합침: 러너 ${who// /·}(프로파일 $want)"
+          else
+            [[ -z "$SHARD_B" ]] || fail "러너 a는 나누지 않았는데 러너 b가 나눈 시험을 돌았습니다. 두 러너의 범위 판정이 다릅니다"
+            [[ "$SHARD_B_RESULT" == success || "$SHARD_B_RESULT" == skipped ]] || fail "러너 b 결과: $SHARD_B_RESULT"
+            [[ -z "$MERGED_A$MERGED_B" ]] || fail "나누지 않은 실행에서 커버리지를 합쳤습니다(러너 a ${MERGED_A:-없음}, 러너 b ${MERGED_B:-없음})"
           fi
+          echo "통과: 검사 $VERIFY_RESULT, 러너 나눔 ${SHARD_A:-없음}${SHARD_B:+·$SHARD_B}"

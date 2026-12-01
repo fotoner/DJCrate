@@ -54,8 +54,9 @@ HARNESS = ["scripts/hooks/**", ".claude/**", "scripts/test-harness.py", "scripts
            "scripts/prose-*.txt", "scripts/worker-lock.sh"]
 IMPORT_FILES = ["scripts/check-imports.py", "scripts/import-debt.txt", "scripts/test-sleep-allow.txt"]
 # scripts/test-check.py가 시험하는 스크립트. CI에 늘 돌던 test-check.py 단계를 없앴으므로 이것이 바뀔 때 돈다.
+# check.yml은 workflow- 경우가 단계 본문을 꺼내 시험한다(#426).
 SCRIPT_FILES = ["scripts/test-check.py", "scripts/affected-tests.py", "scripts/test-map.txt", "scripts/optin-suites.txt", "scripts/check.sh",
-                "scripts/check-imports.py", "scripts/ci-base.sh", "scripts/ci-mtimes.py"]
+                "scripts/check-imports.py", "scripts/ci-base.sh", "scripts/ci-mtimes.py", ".github/workflows/check.yml"]
 # 시험 지도·선택 실행 목록: 실제 지도·목록 경우만 확인하면 된다(회귀 전체는 176~329초, #420)
 MAP_FILES = ["scripts/test-map.txt", "scripts/optin-suites.txt"]
 SELECTION = ["affected-real-map", "safety-"]
