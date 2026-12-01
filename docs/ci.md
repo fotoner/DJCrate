@@ -87,7 +87,7 @@ Swift 소스를 바꾸면 그 파일이 선언한 타입을 쓰는 Suite를 고�
 | 쓰기 커버리지 그룹 파일 | 쓰기 그룹 커버리지(80%). 코어 60%는 전체 검사·CI만 본다 |
 | 문서, `skills/**` | `scripts/check-docs.py`와 문장 규칙 |
 | 하네스: `scripts/hooks/**`, `.claude/**`, `scripts/test-harness.py`, `scripts/check-docs.py`, `scripts/check-prose.py`, `scripts/prose-*.txt`, `scripts/worker-lock.sh` | `scripts/test-harness.py`와 `scripts/check-docs.py`. 이것만 바뀌면 넓히지 않는다 |
-| 검사 스크립트: `scripts/test-check.py`, `affected-tests.py`, `test-map.txt`, `optin-suites.txt`, `check-imports.py`, `ci-base.sh`, `ci-mtimes.py`, `check.sh` | `python3 scripts/test-check.py`. `check.sh`는 전체 검사로도 넓힌다. `test-map.txt`·`optin-suites.txt`만 바뀌면 전체 대신 안전 시험 선택 검사에 `optin-real`을 더해 돈다 |
+| 검사 스크립트: `scripts/test-check.py`, `affected-tests.py`, `test-map.txt`, `optin-suites.txt`, `check-imports.py`, `ci-base.sh`, `ci-mtimes.py`, `check.sh`, `.github/workflows/check.yml` | `python3 scripts/test-check.py`. `check.sh`·`check.yml`은 전체 검사로도 넓힌다. `test-map.txt`·`optin-suites.txt`만 바뀌면 전체 대신 안전 시험 선택 검사에 `optin-real`을 더해 돈다 |
 | `Sources/**`, `Tests/**`(위 시험에 더해) | 안전 시험 선택 검사: `python3 scripts/test-check.py affected-real-map safety-`(몇 초) |
 
 고른 Suite가 전체의 절반을 넘어도 전체 검사로 넓힌다. 넓힐 때는 이유를 담아 `▸ 전체 검사로 넓힙니다: <이유>`를 출력한다. 넓힌 실행은 문서·훅 검사를 포함해 전체 검사와 같은 단계를 돈다. 검사 스크립트가 바뀌었으면 위 표대로 `scripts/test-check.py`도 돈다. 전체 검사만으로는 이 검사가 돌지 않는다.

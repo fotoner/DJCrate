@@ -1111,7 +1111,7 @@ AFFECTED_CASES = {
     "affected-map-and-optin": (["scripts/test-map.txt", "scripts/optin-suites.txt"], "none", [], [], [], ["selection"], "optin-real"),
     "affected-map-and-swift": (["scripts/test-map.txt", "Tests/DJCDomainTests/FooTests.swift"], "tests",
                                ["DJCDomainTests.FooTests"], [], ["DJCDomainTests"], ["imports", "selection"], "optin-real"),
-    "affected-map-github": ([".github/workflows/check.yml", "scripts/test-map.txt"], "full", [], [], [], [], ".github"),
+    "affected-map-github": ([".github/pull_request_template.md", "scripts/test-map.txt"], "full", [], [], [], [], ".github"),
     "affected-map-with-script": (["scripts/test-map.txt", "scripts/optin-suites.txt", "scripts/ci-base.sh"], "none",
                                  [], [], [], ["scripts"], "test-check.py"),
     "affected-imports-only": (["scripts/import-debt.txt"], "none", [], [], [], ["imports"], "모듈 경계"),
@@ -1170,9 +1170,10 @@ def check_affected(case, files, scope, suites, whole, targets, checks, reason):
                     if "selection" in checks else [])
             assert plan["selection"] == want, f"선택 검사 인자 {plan['selection']}, 기대값 {want}"
         # check.sh를 바꾸면 전체로 넓히면서 검사 스크립트 회귀도 돈다(전체 검사만으로는 test-check.py가 돌지 않는다).
-        if case == "affected-check-script-widens":
+        # check.yml은 test-check.py의 workflow- 경우가 시험하므로 바뀌면 회귀 전체도 돈다(#426)
+        if case in ("affected-check-script-widens", "affected-github-widens"):
             assert plan["checks"]["scripts"], f"check.sh로 넓혔는데 검사 스크립트 회귀를 켜지 않음: {enabled}"
-        # .github/**는 검사 스크립트가 아니므로 지도와 함께 바뀌어도 넓힌 실행에서 선택 검사만 돈다(#420)
+        # 시험하지 않는 .github 파일은 검사 스크립트가 아니므로 지도와 함께 바뀌어도 넓힌 실행에서 선택 검사만 돈다(#420)
         if case == "affected-map-github":
             assert not plan["checks"]["scripts"] and plan["selection"] == ["affected-real-map", "safety-", "optin-real"], \
                 f"지도와 .github만 바뀌었는데 선택 검사가 아님: {enabled} {plan['selection']}"
@@ -1928,14 +1929,16 @@ CHANGED_CASES = {
                                    ["통과: full", RELEASE_LATER]),
     "changed-widen-scripts": (["--changed"], ["Package.swift", "scripts/test-map.txt"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
                               ["전체 검사로 넓힙니다", "안전 시험 선택", "check-docs.py 합성 출력", "통과: full"]),
-    # .github/**로 넓혀도 검사 스크립트 쪽 변경이 지도뿐이면 선택 검사만 돈다. check.sh로 넓히면 회귀 전체가 돈다
-    "changed-widen-github-map": (["--changed"], [".github/workflows/check.yml", "scripts/test-map.txt"], "ok", 0,
+    # 시험하지 않는 .github 파일로 넓혀도 검사 스크립트 쪽 변경이 지도뿐이면 선택 검사만 돈다. check.sh·check.yml로 넓히면 회귀 전체가 돈다
+    "changed-widen-github-map": (["--changed"], [".github/pull_request_template.md", "scripts/test-map.txt"], "ok", 0,
                                  [DEBUG, TRANSLATIONS, TEST], ["전체 검사로 넓힙니다", "안전 시험 선택", "통과: full"]),
     "changed-widen-check-script-map": (["--changed"], ["scripts/check.sh", "scripts/test-map.txt"], "ok", 0,
                                        [DEBUG, TRANSLATIONS, TEST],
                                        ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: full"]),
     "changed-widen-check-script": (["--changed"], ["scripts/check.sh"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
                                    ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: full"]),
+    "changed-widen-workflow": (["--changed"], [".github/workflows/check.yml"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
+                               ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: full"]),
     "changed-imports-script": (["--changed"], ["scripts/check-imports.py"], "ok", 0, [],
                                ["모듈 경계 규칙: 위반 0개", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: changed"]),
     "changed-selection": (["--changed"], ["Tests/DJCDomainTests/FooTests.swift"], "ok", 0,
@@ -1986,7 +1989,7 @@ CHANGED_SCRIPT_CALLS = {
     "changed-scripts": [SELECTION + " optin-real"], "changed-optin-only": [SELECTION + " optin-real"],
     "changed-map-and-optin": [SELECTION + " optin-real"], "changed-widen-scripts": [SELECTION + " optin-real"],
     "changed-selection": [SELECTION], "changed-widen-selection": [SELECTION],
-    "changed-map-with-script": [""], "changed-widen-github-map": [SELECTION + " optin-real"], "changed-widen-check-script": [""],
+    "changed-map-with-script": [""], "changed-widen-github-map": [SELECTION + " optin-real"], "changed-widen-check-script": [""], "changed-widen-workflow": [""],
     "changed-widen-check-script-map": [""], "changed-imports-script": [""],
 }
 

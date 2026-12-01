@@ -21,6 +21,7 @@ paths:
   - `scripts/check-imports.py`
   - `scripts/ci-base.sh`
   - `scripts/ci-mtimes.py`
+  - `.github/workflows/check.yml`
 - **HAR-2** 아래 파일을 바꾸면 `python3 scripts/test-harness.py`를 돌린다.
   - 훅(`scripts/hooks/`)
   - `scripts/worker-lock.sh`
