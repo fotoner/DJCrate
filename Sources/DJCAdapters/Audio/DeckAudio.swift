@@ -152,7 +152,7 @@ public final class DeckAudio {
     public func scheduleJump(to cue: Double, loop: ClosedRange<Double>?, quantize: PlayQuantize) -> PlayQuantize.Jump? {
         #if DEBUG
         debugJumpTiming = nil
-        let requestedHost = Self.now()
+        let requestedHost = now()
         let audiblePosition = position
         #endif
         guard isPlaying, let decoded, file != nil else { return nil }
@@ -170,7 +170,7 @@ public final class DeckAudio {
         if let first = plan.buffers.first {
             debugJumpTiming = JumpTiming(requestedHost: requestedHost, audiblePosition: audiblePosition,
                                          renderedNode: now, ahead: ahead, earliestPosition: songPosition(atNode: Double(ahead)),
-                                         beforeScheduleNode: Int64(renderedNode), beforeScheduleHost: Self.now(),
+                                         beforeScheduleNode: Int64(renderedNode), beforeScheduleHost: self.now(),
                                          selectedNode: first.at, targetFrame: first.from)
         }
         #endif
@@ -244,7 +244,7 @@ public final class DeckAudio {
     /// (장치가 돌아왔을 수 있다). 만드는 중이면 그 결과를 기다린다(끝나지 않아도 메인 스레드는 막히지 않는다).
     private func prepareOutput() {
         guard graph == nil, prepareTask == nil else { return }
-        let make = makeGraph, started = Self.now()
+        let make = makeGraph, started = now()
         prepareTask = Task { [weak self] in
             let graph = await AudioEngineQueue.make(make)
             guard let self else { return }
@@ -267,7 +267,7 @@ public final class DeckAudio {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleConfigurationChange() }
         }
-        AudioDebug.log("오디오 출력 준비 \(String(format: "%.0f", (Self.now() - started) * 1000))ms")
+        AudioDebug.log("오디오 출력 준비 \(String(format: "%.0f", (now() - started) * 1000))ms")
     }
 
     /// 출력 장치를 쓸 수 없어 재생을 막는지: 엔진 그래프를 아직 넘겨받지 못했거나 마지막에 엔진을 켜지 못했다.
@@ -325,7 +325,7 @@ public final class DeckAudio {
     /// 디스플레이 갱신마다 부르며, 1초에 한 번만 시도한다.
     public func recoverIfStalled() {
         guard isPlaying, !isEngineRunning else { return }
-        let now = Self.now()
+        let now = self.now()
         guard now - lastRecovery > 1 else { return }
         lastRecovery = now
         let position = self.position
@@ -400,7 +400,7 @@ public final class DeckAudio {
 
         guard fileDuration <= DecodedAudio.maxDuration else { return }
         let generation = loadGeneration
-        let started = Self.now()
+        let started = now()
         let wantsChroma = needsChroma
         decodeTask = Task.detached(priority: .userInitiated) { [weak self] in
             AudioDebug.log("메모리 디코딩 시작")
@@ -435,7 +435,7 @@ public final class DeckAudio {
         self.decoded = decoded
         onLoudness?(loudness)
         if let chroma { onChroma?(chroma) }
-        AudioDebug.log("메모리 디코딩 완료 \(String(format: "%.0f", (Self.now() - started) * 1000))ms · \(decoded.frameCount)프레임")
+        AudioDebug.log("메모리 디코딩 완료 \(String(format: "%.0f", (now() - started) * 1000))ms · \(decoded.frameCount)프레임")
     }
 
     public func unload() {
@@ -461,7 +461,7 @@ public final class DeckAudio {
 
     /// 지금 들리는 재생 노드 샘플(출력·변환 지연을 뺀다)
     private var audibleNode: Double {
-        node(ofLinear: anchorPosition + max(0, Self.now() - anchorHost - latency) * rate)
+        node(ofLinear: anchorPosition + max(0, now() - anchorHost - latency) * rate)
     }
 
     /// 재생 노드를 멈춘다. Flip 기록 중이면 이번 재생을 끝내며 아직 알리지 않은 들린 구간을 알린다.
@@ -497,7 +497,7 @@ public final class DeckAudio {
 
     /// 지금 렌더링 중인 직선 시간(지연 보정 없음). 클릭 예약·재앵커에 쓴다.
     private var renderPosition: Double {
-        anchorPosition + max(0, Self.now() - anchorHost) * rate
+        anchorPosition + max(0, now() - anchorHost) * rate
     }
 
     /// 재생을 시작한다. 곡 끝이거나 엔진을 켤 수 없으면 false(재생 상태로 두지 않는다).
@@ -564,7 +564,7 @@ public final class DeckAudio {
         // 렌더는 현재 호스트 시각보다 앞설 수 있다. 이미 그린 시각으로 play하면 클릭 시작이 밀리므로
         // 두 노드가 그린 곳 뒤에 공통 시작을 잡는다(2026-09-27 점프 메트로놈 시험).
         let renderHost = max(trackNode.lastRenderTime?.hostTime ?? 0, clickNode.lastRenderTime?.hostTime ?? 0)
-        let startHost = max(mach_absolute_time(), renderHost) + AVAudioTime.hostTime(forSeconds: 0.02)
+        let startHost = max(hostTime(), renderHost) + AVAudioTime.hostTime(forSeconds: 0.02)
         let when = AVAudioTime(hostTime: startHost)
         let trackStart = AVAudioTime(hostTime: startHost + AVAudioTime.hostTime(forSeconds: leadIn / rate))
         try! trackNode.playAudio(at: leadIn > 0 ? trackStart : when)
@@ -627,7 +627,7 @@ public final class DeckAudio {
     private func applyRate() {
         if isPlaying {
             anchorPosition = renderPosition
-            anchorHost = Self.now()
+            anchorHost = now()
         }
         // 그래프를 넘겨받기 전이면 넘겨받을 때 다시 부른다(`adopt`).
         guard let graph else { return }
@@ -681,14 +681,17 @@ public final class DeckAudio {
     private func restartClicks(after delay: Double) {
         guard isPlaying else { return }
         clickNode?.stop()
-        let startHost = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: delay)
+        let startHost = hostTime() + AVAudioTime.hostTime(forSeconds: delay)
         try! clickNode?.playAudio(at: AVAudioTime(hostTime: startHost))
         clickEpochPosition = anchorPosition + (AVAudioTime.seconds(forHostTime: startHost) - anchorHost) * rate
         clickScheduledUntil = clickEpochPosition - 0.001
     }
 
-    private static func now() -> Double {
-        AVAudioTime.seconds(forHostTime: mach_absolute_time())
+    /// 호스트 시각(mach 단위). 재생 위치는 이 시계로 흐른다. 시험은 가상 시계를 넣어 위치를 메인 액터 정체와 떼어 놓는다(#421)
+    var hostTime: () -> UInt64 = { mach_absolute_time() }
+
+    private func now() -> Double {
+        AVAudioTime.seconds(forHostTime: hostTime())
     }
 
     private static func makeClick(format: AVAudioFormat, frequency: Double) -> AVAudioPCMBuffer? {

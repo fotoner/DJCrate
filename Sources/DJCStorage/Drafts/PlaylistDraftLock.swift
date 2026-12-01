@@ -11,16 +11,21 @@ public enum PlaylistDraftLock {
     /// 잡으면 푸는 함수(여러 번 불러도 된다)를, 다른 곳이 들고 있으면 `wait`초 동안 다시 해 본 뒤 nil을 준다.
     /// 잠금 파일을 열지 못하면 잡은 것으로 본다(초안 저장이 같은 이유로 실패해 알린다).
     public static func acquire(_ url: URL, wait: TimeInterval = 0) -> (@Sendable () -> Void)? {
+        acquire(url, wait: wait, now: Date.init, pause: { usleep(20_000) })
+    }
+
+    /// 시계와 다시 해 보기 전 쉬기를 받는다. 시험은 스레드 스케줄과 벽시계에 기대지 않고 "기다리는 동안 풀림"을 만든다(#421)
+    static func acquire(_ url: URL, wait: TimeInterval, now: () -> Date, pause: () -> Void) -> (@Sendable () -> Void)? {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let descriptor = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o644)
         guard descriptor >= 0 else { return {} }
-        let deadline = Date().addingTimeInterval(wait)
+        let deadline = now().addingTimeInterval(wait)
         while flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-            guard errno == EWOULDBLOCK || errno == EINTR, Date() < deadline else {
+            guard errno == EWOULDBLOCK || errno == EINTR, now() < deadline else {
                 close(descriptor)
                 return nil
             }
-            usleep(20_000)
+            pause()
         }
         let held = Held(descriptor)
         return { held.release() }

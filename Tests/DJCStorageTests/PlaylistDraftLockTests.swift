@@ -1,4 +1,4 @@
-import DJCStorage
+@testable import DJCStorage
 import Foundation
 import Testing
 
@@ -24,8 +24,14 @@ struct PlaylistDraftLockTests {
     @Test func 기다리는_동안_풀리면_잡는다() throws {
         let url = PlaylistDraftLock.url(for: playlistURL())
         let first = try #require(PlaylistDraftLock.acquire(url))
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { first() }
-        let second = try #require(PlaylistDraftLock.acquire(url, wait: 3))
+        // 다른 쪽이 쥐어 한 번 실패한 뒤 쉬는 사이에 풀린다. 시계는 쉴 때마다 20ms씩만 흘러, 풀림이 안 되면 기한이 지나 nil이다.
+        // 전역 큐에서 풀면 3코어 러너에서 그 일이 3초 넘게 밀려 기한이 먼저 지났다(#421)
+        let start = Date()
+        var pauses = 0
+        let second = try #require(PlaylistDraftLock.acquire(
+            url, wait: 3, now: { start.addingTimeInterval(Double(pauses) * 0.02) },
+            pause: { pauses += 1; if pauses == 1 { first() } }))
+        #expect(pauses == 1, "풀리기 전에 한 번 기다렸다")
         second()
     }
 

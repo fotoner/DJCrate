@@ -22,12 +22,17 @@ struct SwitchSelfTestTests {
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
         let graph = DeckAudioGraph(engine: engine)
         let audio = DeckAudio(makeGraph: { graph })
+        // 재생 위치는 가상 시계로만 흐른다. 실제 시계면 메인 액터가 밀린 만큼 위치가 곡 끝(8초)에 닿아
+        // 이어 재생이 세 번 모두 실패했다(CI 45854522998, #421). 렌더 시각보다 늘 뒤에 두려고 한 시간 앞에서 시작한다
+        var clock = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 3600)
+        audio.hostTime = { clock }
         try #require(await waitForState { audio.isOutputReady })
         try audio.load(url: url)
         audio.seekWhilePaused(2)
         try #require(audio.play(from: 2))
         defer { audio.stop() }
-        try #require(await waitForState { audio.position > 2.2 })
+        clock += AVAudioTime.hostTime(forSeconds: 0.5)
+        try #require(audio.position > 2.2)
         let before = audio.position
         var resumedAt: Double?
         var interrupted = false
