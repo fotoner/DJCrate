@@ -7,7 +7,9 @@
   scripts/prose-*.txt·scripts/worker-lock.sh) → 시험 없음(scripts/test-harness.py·scripts/check-docs.py 중 있는 것, 문서 검사는 check-prose.py와 함께).
 - 문서(*.md·docs/**·skills/**) → 시험 없음(scripts/check-docs.py가 있으면 그것).
 - 검사 스크립트·모듈 경계 빚 목록·번역 카탈로그 → 해당 가벼운 검사. scripts/test-check.py가 시험하는 스크립트
-  (check.sh·check-imports.py·ci-base.sh 등)는 그 회귀도 돈다. check.sh는 전체로도 넓힌다.
+  (check.sh·check-imports.py·ci-base.sh 등)는 그 회귀도 돈다. check.sh는 전체로도 넓힌다. 검사 스크립트 쪽 변경이
+  시험 지도·선택 실행 목록뿐이면 회귀 전체 대신 실제 지도·목록 경우만 돈다(affected-real-map·safety-·optin-real).
+  check.sh·.github/**로 넓힌 실행은 그래도 회귀 전체를 돈다.
 - Sources/**·Tests/**가 바뀌면 실제 지도로 안전 시험 고르기를 확인한다(test-check.py의 affected-real-map·safety-, 몇 초).
   파일을 옮기면 지도 when이 다른 파일에 맞아 --check-map은 통과해도 안전 Suite를 못 고를 수 있다.
 - Tests/Support/<재료>/** → 그 재료 타깃을 쓰는 시험 타깃 전체.
@@ -55,6 +57,9 @@ IMPORT_FILES = ["scripts/check-imports.py", "scripts/import-debt.txt", "scripts/
 # scripts/test-check.py가 시험하는 스크립트. CI에 늘 돌던 test-check.py 단계를 없앴으므로 이것이 바뀔 때 돈다.
 SCRIPT_FILES = ["scripts/test-check.py", "scripts/affected-tests.py", "scripts/test-map.txt", "scripts/optin-suites.txt", "scripts/check.sh",
                 "scripts/check-imports.py", "scripts/ci-base.sh", "scripts/ci-mtimes.py"]
+# 시험 지도·선택 실행 목록: 실제 지도·목록 경우만 확인하면 된다(회귀 전체는 176~329초, #420)
+MAP_FILES = ["scripts/test-map.txt", "scripts/optin-suites.txt"]
+SELECTION = ["affected-real-map", "safety-"]
 TRANSLATION_FILES = ["scripts/i18n.swift", "**/*.xcstrings"]
 HALF = 0.5
 CHECKS = ["imports", "translations", "write-coverage", "docs", "harness", "scripts", "selection"]
@@ -717,6 +722,7 @@ class Plan:
         self.required = []
         self.widen = None
         self.build = False
+        self.selection = []     # 안전 시험 선택 검사에 넘길 test-check.py 인자
 
     def add(self, file, rule, suites=(), whole=()):
         selects = []
@@ -835,6 +841,9 @@ def make_plan(files, base, index, groups, needs):
             plan.checks["imports"] = True
             plan.checks["scripts"] = plan.checks["scripts"] or path in SCRIPT_FILES
             plan.add(path, "모듈 경계 규칙 검사" + (", 검사 스크립트 회귀(scripts/test-check.py)" if path in SCRIPT_FILES else ""))
+        elif path in MAP_FILES:
+            handled = True
+            plan.add(path, "시험 지도·선택 실행 목록: 실제 지도·목록 확인(scripts/test-check.py)")
         elif path in SCRIPT_FILES:
             handled = True
             plan.checks["scripts"] = True
@@ -872,10 +881,19 @@ def make_plan(files, base, index, groups, needs):
         if not handled:
             plan.widen_to_full(f"규칙에 없는 파일 {path}이(가) 바뀌었습니다")
             plan.add(path, "모르는 파일: 전체 검사로 넓힘")
-    # 안전 시험 고르기 확인: 늘 돌던 CI의 test-check.py 단계가 없어져, Swift를 바꾸면 실제 지도 경우만 따로 돈다
-    if any(p.startswith(("Sources/", "Tests/")) for p in files) and (ROOT / "scripts/test-check.py").exists():
+    # 안전 시험 고르기 확인: 늘 돌던 CI의 test-check.py 단계가 없어져, Swift나 지도·목록을 바꾸면 실제 지도 경우만 따로 돈다.
+    # 검사 스크립트·CI 정의(check.sh·.github/**)가 바뀌면 지도·목록 변경도 회귀 전체로 확인한다.
+    maps = any(p in MAP_FILES for p in files)
+    if maps and any(matches(p, [".github/**"]) for p in files):
+        plan.checks["scripts"] = True
+    maps = maps and not plan.checks["scripts"]
+    swift = any(p.startswith(("Sources/", "Tests/")) for p in files)
+    if (swift or maps) and (ROOT / "scripts/test-check.py").exists():
         plan.checks["selection"] = True
-        plan.notes.append("Swift를 바꿔 실제 지도로 안전 시험 선택을 확인합니다(scripts/test-check.py affected-real-map safety-)")
+        plan.selection = SELECTION + (["optin-real"] if maps else [])
+        changed = ("Swift를 바꿔 실제 지도로" if not maps else
+                   ("Swift와 " if swift else "") + "시험 지도·선택 실행 목록을 바꿔 실제 지도·목록으로")
+        plan.notes.append(f"{changed} 안전 시험 선택을 확인합니다(scripts/test-check.py {' '.join(plan.selection)})")
     total = sum(index.suite_count(t) for t in index.tests)
     selected = sum(index.suite_count(t) for t in plan.whole)
     selected += sum(len(s) for t, s in plan.suites.items() if t not in plan.whole)
@@ -921,6 +939,7 @@ def render(plan, base, files, selected, total, needs, optin=()):
         "reasons": plan.reasons,
         "widen": plan.widen,
         "checks": plan.checks,
+        "selection": plan.selection,
         "notes": plan.notes,
         "required": plan.required,
         "skipped": optin_skipped(plan, optin) if scope in ("tests", "full") else [],
@@ -967,6 +986,7 @@ def shell(result):
         "plan_test_targets": " ".join(result["testTargets"]),
         "plan_products": " ".join(result["products"]),
         "plan_checks": " ".join(n for n, on in result["checks"].items() if on),
+        "plan_selection": " ".join(result["selection"]),
         "plan_widen": result["widen"] or "",
         "plan_base": result["base"] or "",
         "plan_suites": str(result["counts"]["selectedSuites"]),

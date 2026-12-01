@@ -60,7 +60,7 @@ if [[ "$requested_mode" == full && "${GITHUB_ACTIONS:-}" != true ]]; then usb_se
 
 # --changed: 바꾼 파일에서 시험을 고른다(scripts/affected-tests.py). 고른 범위·이유를 먼저 보인다.
 plan_scope="" plan_filter="" plan_targets="" plan_test_targets="" plan_products="" plan_checks="" plan_widen="" plan_base=""
-plan_suites="" plan_total_suites="" plan_text="" plan_json="" plan_required="" plan_skipped=""
+plan_suites="" plan_total_suites="" plan_text="" plan_json="" plan_required="" plan_skipped="" plan_selection=""
 if [[ "$mode" == changed ]]; then
     plan_arguments=(--shell)
     if [[ -n "$changed_base" ]]; then plan_arguments+=(--base "$changed_base"); fi
@@ -604,7 +604,7 @@ if [[ "$mode" == changed ]]; then
     fi
     # 검사 스크립트 회귀 전체가 돌면 그 안에 든다
     if [[ "$checks" == *" selection "* && "$checks" != *" scripts "* ]]; then
-        run_stage "안전 시험 선택 검사(실제 지도)" selection python3 scripts/test-check.py affected-real-map safety-
+        run_stage "안전 시험 선택 검사(실제 지도)" selection python3 scripts/test-check.py ${=plan_selection}
     fi
     case "$plan_scope" in
         tests)
@@ -672,7 +672,7 @@ fi
 if [[ "$requested_mode" == changed && " $plan_checks " == *" scripts "* ]]; then
     run_stage "검사 스크립트 회귀" script-tests python3 scripts/test-check.py
 elif [[ "$requested_mode" == changed && " $plan_checks " == *" selection "* ]]; then
-    run_stage "안전 시험 선택 검사(실제 지도)" selection python3 scripts/test-check.py affected-real-map safety-
+    run_stage "안전 시험 선택 검사(실제 지도)" selection python3 scripts/test-check.py ${=plan_selection}
 fi
 # 디버그 앱·CLI·테스트를 같은 계측 설정으로 한 번 빌드해 설정 전환에 따른 재컴파일을 줄인다.
 if [[ "$mode" != release ]]; then
