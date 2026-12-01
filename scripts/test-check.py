@@ -1183,6 +1183,9 @@ def check_affected_extra(case):
         elif case == "affected-map-check-selection":
             # 지도 묶음이 check selection으로 켠 선택 검사도 인자 없이 회귀 전체를 부르지 않는다
             make_synthetic_repo(root, SYNTHETIC_MAP + "\ngroup selection-check\nwhen .editorconfig\ncheck selection\n")
+            (root / ".editorconfig").write_text("root = true\n")
+            result = run_affected(root, "--check-map")
+            assert result.returncode == 0, f"합성 지도를 거부함\n{result.stdout}{result.stderr}"
             plan = affected_json(root, ".editorconfig")
             assert plan["checks"]["selection"] and plan["selection"] == ["affected-real-map", "safety-"], \
                 f"지도로 켠 선택 검사의 인자: {plan['checks']} {plan['selection']}"
@@ -2009,6 +2012,12 @@ def check_changed(case, arguments, changed, mode, expected, expected_calls, note
             calls = [json.loads(line) for line in lines]
             want = [expected.split() for expected in CHANGED_SCRIPT_CALLS[case]]
             assert calls == want, f"test-check.py 인자: {calls}, 기대값 {want}"
+            # 실제로 돈 단계 이름: 회귀 전체면 검사 스크립트 회귀, 선택 경우면 안전 시험 선택 검사만 timings.tsv에 남는다
+            runs = list((root / ".build/check-logs").glob("run.*"))
+            stages = [line.split("\t")[0] for line in (runs[0] / "timings.tsv").read_text().splitlines()[1:]] if len(runs) == 1 else []
+            full = want == [[]]
+            assert ("검사 스크립트 회귀" in stages) == full and any(s.startswith("안전 시험 선택") for s in stages) == (not full), \
+                f"timings.tsv 단계: {stages}"
         if case == "changed-docs-checker":
             light = (root / "light-calls.txt").read_text().splitlines()
             assert light == ["check-prose.py --base synthetic-base"], f"문장 검사를 --changed 기준으로 부르지 않음: {light}"
