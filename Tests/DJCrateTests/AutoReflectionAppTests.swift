@@ -20,18 +20,29 @@ struct AutoReflectionAppTests {
         (PlaylistLayout.Item(id: "B", name: "나"), 2),
     ])
 
-    /// 미리 보기를 멈춰 두는 곳(쓰는 동안의 화면을 본다)
+    /// 미리 보기를 멈춰 두는 곳(쓰는 동안의 화면을 본다). 닿기 전에 풀었으면 멈추지 않고 지나간다: 풀기를 잃으면 늦게 닿은 미리 보기가
+    /// 엔진 차례를 쥔 채 끝없이 기다려 시험이 실패 대신 멈췄다(#428)
     final class Latch: Sendable {
-        private let state = Mutex<(arrived: Bool, waiting: CheckedContinuation<Void, Never>?)>((false, nil))
+        private let state = Mutex<(arrived: Bool, released: Bool, waiting: CheckedContinuation<Void, Never>?)>((false, false, nil))
         var arrived: Bool { state.withLock { $0.arrived } }
         func wait() async {
-            await withCheckedContinuation { continuation in state.withLock { $0 = (true, continuation) } }
+            await withCheckedContinuation { continuation in
+                let passes = state.withLock { state -> Bool in
+                    state.arrived = true
+                    if state.released { return true }
+                    state.waiting = continuation
+                    return false
+                }
+                if passes { continuation.resume() }
+            }
         }
         func release() {
-            state.withLock { state in
-                state.waiting?.resume()
-                state.waiting = nil
+            let waiting = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                state.released = true
+                defer { state.waiting = nil }
+                return state.waiting
             }
+            waiting?.resume()
         }
     }
 

@@ -231,6 +231,23 @@ struct ReflectionSaveEntryTests {
         var all: [String] { state.withLock { $0 } }
     }
 
+    /// 엔진이 쉰 만큼만 흐르는 시계(#428). 쉬기는 실제 시계로 하고, 엔진이 보는 시각은 끝난 쉬기의 합만큼만 흐른다.
+    /// 엔진은 판정 도중 시각이 쉬는 간격(1초)보다 많이 흐르거나 관찰 사이 틈이 그 세 배를 넘으면 조용함을 처음부터 다시 센다.
+    /// 실제 시계로는 메인 액터가 크게 밀린 CI에서 판정 한 번이 그보다 길어 다시 세기가 끝없이 이어졌고, 첫 자동 저장 미리 보기가 오지 않았다
+    final class SleptClock: Sendable {
+        private let start = Date()
+        private let slept = Mutex<TimeInterval>(0)
+
+        var port: ReflectionClock {
+            let live = ReflectionClock.live
+            return ReflectionClock(now: { [self] in start.addingTimeInterval(slept.withLock { $0 }) }, sleep: { [self] duration in
+                try await live.sleep(duration)
+                let parts = duration.components
+                slept.withLock { $0 += TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18 }
+            })
+        }
+    }
+
     /// 엔진·가짜 관문(미리 보기마다 사건을 남기고 `blocking`에 든 번째에서 멈춘다)을 붙인 저장 대기열 시험대
     @MainActor
     final class QueueFixture {
@@ -269,7 +286,7 @@ struct ReflectionSaveEntryTests {
             folder = try TemporaryFolder(prefix: "djc-save-entry-queue")
             feed = coordinator.autoFeed
             let feed = feed
-            let ports = AutoReflectionPorts(clock: .live, runState: { .stopped },
+            let ports = AutoReflectionPorts(clock: SleptClock().port, runState: { .stopped },
                                             quietStamps: { _ in LibraryQuietStamps(walSize: nil, shmExists: false, database: nil, playlistsXML: nil) },
                                             writeLock: .live(RekordboxWriteLocks(folder: folder.url.appending(path: "locks"))),
                                             records: .live(home: folder.url), pointSnapshot: { .satisfied }, appHolds: { [] },
@@ -406,8 +423,8 @@ struct ReflectionSaveEntryTests {
     @Test func 자동_저장_미리_보기_취소는_차례를_기다리는_다른_작업이_아니라_자동_저장_쓰기만_멈춘다() async throws {
         let f = try await QueueFixture(blocking: [1, 2], autoSave: true)
         defer { f.stop() }
-        // 자동 저장이 미리 보기에서 멈춰 있다(수동 저장을 누르지 않았다)
-        #expect(await f.waitForEvents(1), "자동 저장이 미리 보기를 연다: \(f.events.all)")
+        // 자동 저장이 미리 보기에서 멈춰 있다(수동 저장을 누르지 않았다). 오지 않으면 뒤 단계는 볼 것이 없어 여기서 끝낸다
+        try #require(await f.waitForEvents(1), "자동 저장이 미리 보기를 연다: \(f.events.all)")
         #expect(await waitForState(safetyNet: .seconds(90)) { f.store.writeStage?.cancellable == true && f.feed.conditions.writing })
         #expect(f.store.writeTask == nil, "수동 쓰기 작업은 없다: 지금 쓰는 것은 자동 저장이다")
         // 곡 메뉴의 바로 넣기 같은 다른 쓰기가 엔진 차례를 기다린다
@@ -449,7 +466,7 @@ struct ReflectionSaveEntryTests {
     @Test func 사용자가_자동_저장을_취소하면_엔진은_남은_편집으로_알리고_저장_단추로는_쓴다() async throws {
         let f = try await QueueFixture(blocking: [1], autoSave: true)
         defer { f.stop() }
-        #expect(await f.waitForEvents(1), "\(f.events.all)")
+        try #require(await f.waitForEvents(1), "자동 저장이 미리 보기를 연다: \(f.events.all)")
         #expect(await waitForState(safetyNet: .seconds(90)) { f.store.writeStage?.cancellable == true })
         f.store.cancelWritePreparation()
         // 취소를 받은 순간 취소한 판의 기록 저장이 시작됐다: 앱을 끄는 길이 이 저장을 기다린다(미리 보기는 아직 멈춰 있다)
@@ -468,7 +485,7 @@ struct ReflectionSaveEntryTests {
     @Test func 앱_종료가_멈춘_자동_저장은_취소한_판으로_남기지_않고_다시_미리_본다() async throws {
         let f = try await QueueFixture(blocking: [1], autoSave: true)
         defer { f.stop() }
-        #expect(await f.waitForEvents(1), "\(f.events.all)")
+        try #require(await f.waitForEvents(1), "자동 저장이 미리 보기를 연다: \(f.events.all)")
         #expect(await waitForState(safetyNet: .seconds(90)) { f.store.writeStage?.cancellable == true })
         f.store.cancelWritePreparation(byUser: false)
         f.latches[1]?.release()
