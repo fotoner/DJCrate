@@ -47,7 +47,8 @@ jobs:
     # macOS 27에서 테스트를 실행하는 호스티드 이미지. 근거·제약은 docs/ci.md.
     runs-on: xcode-27
     # 검사 단계 제한(45분)보다 길게 두어 요약·로그 보존·캐시 저장이 돈다. 멈춘 시험은 check.sh가 5분 만에 끝낸다.
-    timeout-minutes: 55
+    # 넓힌 changed 러너는 시험 뒤 찾기·받기·대조·합치기(15분)도 끝내야 한다: 검사 45 + 회귀 10 + 합치기 15 + 뒤처리 10 = 80분.
+    timeout-minutes: ${{ matrix.mode == 'changed' && 80 || 55 }}
     defaults: &verify-defaults
       run:
         shell: bash
@@ -249,19 +250,21 @@ jobs:
 
       # 합치기는 나중에 끝나는 러너가 한다. 자기 프로파일을 올린 뒤 같은 실행에서 상대 러너의 프로파일을 찾는다.
       # upload-artifact v4는 올린 즉시 REST API에 나열한다. 올리기가 찾기보다 먼저라 두 러너가 함께 끝나도 적어도 하나는 상대 것을 본다.
-      # 상대 job이 이번 시도에 있으면 이번 시도의 프로파일만 쓴다(없으면 상대가 나중에 끝나며 합친다).
-      # 부분 재실행에서 앞 시도 결과를 그대로 쓰는 job(이번 시도가 시작되기 전에 끝남)이면 그 시도의 프로파일을 쓴다.
+      # 상대 job이 이번 시도에 있으면 이번 시도의 프로파일만 쓴다. 돌고 있으면 3분까지 기다리고, 끝났는데 안 보이면 1분 다시 본다.
+      # 부분 재실행에서 앞 시도 결과를 그대로 쓰는 job(이번 시도가 시작되기 전에 끝남)이면 그 job이 실제로 돈 시도의 프로파일만 쓴다.
       - &partner-step
         name: 상대 러너 프로파일 찾기
         id: partner
         if: steps.shard-profile.outputs.artifact-id != ''
+        # 돌고 있는 상대 기다림 3분 + 늦게 보이는 프로파일 다시 조회 1분 + API 호출
+        timeout-minutes: 6
         env:
           SHARD: ${{ steps.check.outputs.shard }}
           PARTNER_JOB: ${{ env.WIDE_SHARD == 'a' && '검사 (changed, 러너 b)' || '검사 (changed)' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY' 2>&1 | tee -a "$RUNNER_TEMP/djc-check.log"
-          import json, os, shutil, subprocess, sys
+          import json, os, shutil, subprocess, sys, time
           from pathlib import Path
 
           shard = os.environ["SHARD"]
@@ -297,43 +300,85 @@ jobs:
 
 
           prefix = f"coverage-shard-{partner}-{run_id}-"
-          found = {}
-          for artifact in listed("/artifacts", "artifacts"):
-              suffix = artifact["name"][len(prefix):]
-              if artifact["name"].startswith(prefix) and suffix.isdigit() and not artifact.get("expired"):
-                  found[int(suffix)] = artifact["id"]
+          name = os.environ["PARTNER_JOB"]
+          # 산출물 목록이 늦게 보일 수 있어 다시 조회한다. 돌고 있는 상대는 끝나기를 기다리고(기본 18×10초=3분),
+          # 성공으로 끝난 상대의 프로파일이 안 보이면 몇 번 더 본다(기본 6×10초=1분). 상한을 넘기면 합치지 않는다(집계 job이 막는다).
+          poll = float(os.environ.get("PARTNER_POLL_SECONDS", "10"))
+          wait_polls = int(os.environ.get("PARTNER_WAIT_POLLS", "18"))
+          missing_polls = int(os.environ.get("PARTNER_MISSING_POLLS", "6"))
 
-          if attempt in found:
-              chosen = attempt
-              print(f"▸ 러너 {partner}의 이번 시도 프로파일이 있습니다. 이 러너({shard})가 합칩니다")
-          else:
-              started = get(f"/attempts/{attempt}")["run_started_at"]
-              name = os.environ["PARTNER_JOB"]
+
+          def profiles():
+              found = {}
+              for artifact in listed("/artifacts", "artifacts"):
+                  suffix = artifact["name"][len(prefix):]
+                  if artifact["name"].startswith(prefix) and suffix.isdigit() and not artifact.get("expired"):
+                      found[int(suffix)] = artifact["id"]
+              return found
+
+
+          def origin_attempt(job_started):
+              # 앞 시도에서 복사된 job은 이번 시도 번호(run_attempt)로 나오지만 시작 시각은 실제로 돈 시도의 것이다.
+              # 그 시각 전에 시작한 가장 나중 시도가 그 job이 돈 시도다(GitHub는 그 시도의 출력을 그대로 쓴다)
+              if not job_started:
+                  return None
+              for number in range(attempt - 1, 0, -1):
+                  if get(f"/attempts/{number}")["run_started_at"] <= job_started:
+                      return number
+              return None
+
+
+          started = get(f"/attempts/{attempt}")["run_started_at"]
+          waited = missing = 0
+          while True:
+              found = profiles()
+              if attempt in found:
+                  chosen = attempt
+                  print(f"▸ 러너 {partner}의 이번 시도 프로파일이 있습니다. 이 러너({shard})가 합칩니다")
+                  break
               jobs = [job for job in listed(f"/attempts/{attempt}/jobs", "jobs")
                       if job["name"] == name or job["name"].startswith(name + " (")]
-              if len(jobs) != 1:
+              if len(jobs) > 1:
                   print(f"▸ 러너 {partner} job이 이번 시도 목록에 {len(jobs)}개라 합치지 않습니다. 마지막 집계 job이 판정합니다")
                   sys.exit(0)
-              job = jobs[0]
+              job = jobs[0] if jobs else {"status": "목록에 없음"}
               state = f"{job['status']}/{job.get('conclusion') or '-'}"
-              if not (job["status"] == "completed" and job.get("completed_at") and job["completed_at"] < started):
-                  # 이번 시도의 job이다. 앞 시도의 프로파일은 쓰지 않는다
-                  if job["status"] != "completed":
-                      print(f"▸ 러너 {partner}가 이번 시도에서 아직 돌고 있습니다({state}). 러너 {partner}가 끝나며 합칩니다")
-                  elif job.get("conclusion") == "success":
-                      print(f"▸ 러너 {partner}가 이 러너가 찾은 뒤에 끝났습니다({state}). 러너 {partner}가 이 러너의 프로파일로 합칩니다")
-                  else:
-                      print(f"▸ 러너 {partner}가 이번 시도에서 프로파일 없이 끝났습니다({state}). 합치지 않습니다(마지막 집계 job이 실패로 봅니다)")
+              if job["status"] == "completed" and job.get("completed_at") and job["completed_at"] < started:
+                  # 앞 시도 결과를 그대로 쓰는 job이다(부분 재실행). 그 job이 실제로 돈 시도의 프로파일만 쓴다
+                  if job.get("conclusion") != "success":
+                      print(f"▸ 러너 {partner}는 앞 시도 결과({state})를 그대로 쓰는 job이라 합치지 않습니다. 실패한 job을 다시 실행하세요")
+                      sys.exit(0)
+                  origin = origin_attempt(job.get("started_at"))
+                  if origin is None:
+                      fail(f"러너 {partner}가 앞 시도 결과를 그대로 쓰는데 그 시도를 알 수 없습니다(시작 {job.get('started_at')}). "
+                           "모든 job을 다시 실행하세요")
+                  if origin not in found:
+                      fail(f"러너 {partner}는 시도 {origin}의 결과를 그대로 쓰는데 그 시도 프로파일({prefix}{origin})이 없습니다. "
+                           "보존 기간(1일)이 지났거나 지워졌을 수 있으니 모든 job을 다시 실행하세요")
+                  chosen = origin
+                  print(f"▸ 러너 {partner}는 시도 {chosen}의 결과를 그대로 씁니다(부분 재실행). 그 프로파일로 이 러너({shard})가 합칩니다")
+                  break
+              # 이번 시도의 job이다. 앞 시도의 프로파일은 쓰지 않는다
+              if job["status"] != "completed":
+                  if waited < wait_polls:
+                      if waited == 0:
+                          print(f"▸ 러너 {partner}가 이번 시도에서 아직 돌고 있습니다({state}). 끝나기를 최대 {wait_polls * poll:.0f}초 기다립니다")
+                      waited += 1
+                      time.sleep(poll)
+                      continue
+                  print(f"▸ 러너 {partner}가 이번 시도에서 아직 돌고 있습니다({state}). 기다림 상한이 지나 합치지 않습니다. "
+                        f"러너 {partner}가 끝나며 합칩니다")
                   sys.exit(0)
-              if job.get("conclusion") != "success":
-                  print(f"▸ 러너 {partner}는 앞 시도 결과({state})를 그대로 쓰는 job이라 합치지 않습니다. 실패한 job을 다시 실행하세요")
+              if job.get("conclusion") == "success":
+                  if missing < missing_polls:
+                      missing += 1
+                      time.sleep(poll)
+                      continue
+                  print(f"▸ 러너 {partner}가 이번 시도에서 끝났지만({state}) 프로파일이 {missing_polls}번 다시 찾아도 보이지 않습니다. "
+                        f"러너 {partner}가 이 러너의 프로파일로 합칩니다(마지막 집계 job이 판정합니다)")
                   sys.exit(0)
-              earlier = [number for number in found if number < attempt]
-              if not earlier:
-                  fail(f"러너 {partner}는 앞 시도 결과를 그대로 쓰는데 그 프로파일({prefix}…)이 없습니다. "
-                       "보존 기간(1일)이 지났을 수 있으니 모든 job을 다시 실행하세요")
-              chosen = max(earlier)
-              print(f"▸ 러너 {partner}는 시도 {chosen}의 결과를 그대로 씁니다(부분 재실행). 그 프로파일로 이 러너({shard})가 합칩니다")
+              print(f"▸ 러너 {partner}가 이번 시도에서 프로파일 없이 끝났습니다({state}). 합치지 않습니다(마지막 집계 job이 실패로 봅니다)")
+              sys.exit(0)
 
           own = Path(os.environ["RUNNER_TEMP"]) / "coverage-shards" / "own"
           own.mkdir(parents=True, exist_ok=True)
@@ -350,6 +395,7 @@ jobs:
       - &partner-download-step
         name: 상대 러너 프로파일 받기
         if: steps.partner.outputs.partner-artifact != ''
+        timeout-minutes: 3
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           artifact-ids: ${{ steps.partner.outputs.partner-artifact }}
@@ -361,6 +407,7 @@ jobs:
       - &toolchain-compare-step
         name: 도구 체인 대조
         if: steps.partner.outputs.partner-artifact != ''
+        timeout-minutes: 1
         env:
           MERGE_TOOLCHAIN: ${{ steps.toolchain.outputs.cache-key }}
         run: |
@@ -390,7 +437,8 @@ jobs:
         name: 커버리지 합치기·목표 검사(러너 a·b)
         id: merge
         if: steps.partner.outputs.partner-artifact != ''
-        timeout-minutes: 10
+        # 실측 5초(실행 46636366278). 넉넉히 두되 job 제한 계산(위)에 든다
+        timeout-minutes: 5
         env:
           SHARD: ${{ steps.check.outputs.shard }}
           OWN_PROFILE: ${{ steps.shard-profile.outputs.artifact-id }}
@@ -512,7 +560,8 @@ jobs:
       matrix:
         mode: [changed]
     runs-on: xcode-27
-    timeout-minutes: 55
+    # 러너 a의 changed 제한과 같다(검사 45 + 회귀 10 + 합치기 15 + 뒤처리 10)
+    timeout-minutes: 80
     defaults: *verify-defaults
     permissions: *shard-permissions
     outputs:
