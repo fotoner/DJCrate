@@ -317,7 +317,13 @@ jobs:
               job = jobs[0]
               state = f"{job['status']}/{job.get('conclusion') or '-'}"
               if not (job["status"] == "completed" and job.get("completed_at") and job["completed_at"] < started):
-                  print(f"▸ 러너 {partner}가 이번 시도에서 아직 프로파일을 올리지 않았습니다({state}). 러너 {partner}가 끝나며 합칩니다")
+                  # 이번 시도의 job이다. 앞 시도의 프로파일은 쓰지 않는다
+                  if job["status"] != "completed":
+                      print(f"▸ 러너 {partner}가 이번 시도에서 아직 돌고 있습니다({state}). 러너 {partner}가 끝나며 합칩니다")
+                  elif job.get("conclusion") == "success":
+                      print(f"▸ 러너 {partner}가 이 러너가 찾은 뒤에 끝났습니다({state}). 러너 {partner}가 이 러너의 프로파일로 합칩니다")
+                  else:
+                      print(f"▸ 러너 {partner}가 이번 시도에서 프로파일 없이 끝났습니다({state}). 합치지 않습니다(마지막 집계 job이 실패로 봅니다)")
                   sys.exit(0)
               if job.get("conclusion") != "success":
                   print(f"▸ 러너 {partner}는 앞 시도 결과({state})를 그대로 쓰는 job이라 합치지 않습니다. 실패한 job을 다시 실행하세요")
