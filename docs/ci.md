@@ -25,7 +25,7 @@ TDD로 일하되, 단계마다 돌리는 범위를 달리해 매번 전체 검�
 | `scripts/check.sh --coverage` | 가벼운 검사, 계측 디버그 빌드, 번역, 전체 시험과 커버리지 | 릴리스 CI에서 별도 러너의 `--release`와 함께 전체 검사 |
 | `scripts/check.sh --release` | 릴리스 앱 빌드만 | 릴리스 CI에서 별도 러너의 `--coverage`와 함께 전체 검사 |
 | `scripts/check.sh --coverage --shard a\|b`, `--changed [--base <rev>] --shard a\|b` | 넓힌 실행의 절반(아래 [넓힌 changed 나누기](#넓힌-changed-나누기)) | 넓힌 changed CI의 러너 두 대 |
-| `scripts/check.sh --merge-coverage <폴더>` | 두 러너의 커버리지 프로파일을 합쳐 목표 검사 | 넓힌 changed CI의 커버리지 합치기 |
+| `scripts/check.sh --merge-coverage <폴더>` | 두 러너의 커버리지 프로파일을 합쳐 목표 검사 | 넓힌 changed CI에서 나중에 끝난 러너 |
 
 전체 검사와 `--coverage`는 빌드 전에 십여 초 걸리는 가벼운 검사를 먼저 돈다.
 
@@ -482,7 +482,7 @@ DB 연결은 SQLCipher 키 유도 때문에 비싸므로, 시험은 필요한 �
 | 실행 계기 | job | 하는 일 |
 |---|---|---|
 | `dev` 푸시, 그 밖의 PR(대상이 `main`이 아니고 `release/*`에서 오지 않은 PR) | `changed` | `scripts/check.sh --changed --base <비교 기준>` |
-| 위에서 전체로 넓힌 경우 | `changed`(러너 a), `changed, 러너 b`, 커버리지 합치기 | 넓힌 검사를 러너 두 대에 나눠 동시에 돌고 커버리지를 합친다([넓힌 changed 나누기](#넓힌-changed-나누기)) |
+| 위에서 전체로 넓힌 경우 | `changed`(러너 a), `changed, 러너 b` | 넓힌 검사를 러너 두 대에 나눠 동시에 돌고, 나중에 끝난 러너가 커버리지를 합친다([넓힌 changed 나누기](#넓힌-changed-나누기)) |
 | 릴리스: `main`·`release/*` 푸시, `main` 대상 PR, `release/*`에서 온 PR, 수동 실행(`workflow_dispatch`) | `coverage` | 계측 디버그 앱·CLI·시험 빌드, 번역 검사, 전체 시험, 줄 커버리지 목표(쓰기 80%, 코어 60%) |
 | 릴리스 | `release` | 릴리스 앱 빌드, 검사 스크립트 회귀(`scripts/test-check.py`) |
 | 수동 실행에서 `run_stress=true` | `stress` | 별도 러너에서 stress 검사 |
@@ -526,14 +526,16 @@ Swift가 바뀌면 `--changed`가 그 가운데 안전 시험 선택 경우(`aff
 | `changed`(러너 a) | `--shard a`: 계측 디버그·테스트 빌드, 번역, `RekordboxKitTests`(`--filter '^RekordboxKitTests\.'`), 검사 스크립트 회귀나 안전 시험 선택 경우(바뀐 것이 있을 때) |
 | `changed, 러너 b` | `--shard b`: 가벼운 검사(모듈 경계·문서·문장·훅·시험 지도), 계측 디버그·테스트 빌드, 그 밖의 시험(`--skip '^RekordboxKitTests\.'`) |
 | 넓힘 판정(러너 b) | Ubuntu에서 러너 a와 같은 범위 판정을 해 러너 b를 띄울지 정한다 |
-| 커버리지 합치기(러너 a·b) | 두 러너의 커버리지 프로파일을 합쳐 쓰기 80%·코어 60% 목표를 본다(`--merge-coverage`) |
+
+넓힌 실행의 macOS job은 러너 a·b 둘뿐이다. 커버리지 합치기는 나중에 끝난 러너가 그 자리에서 한다(아래). 따로 합치기 job을 두면 두 러너가 끝난 뒤 macOS 자리를 또 기다린다. 실행 46622062789에서 이 대기가 604초였다.
 
 러너 a의 job은 넓힘 판정을 기다리지 않는다. 그래서 좁힌 changed는 이전과 같이 바로 시작한다. macOS 러너도 하나만 쓴다.
 
 러너 a는 비교 기준을 스스로 구한다(`scripts/ci-base.sh`). 러너 b는 넓힘 판정이 구한 기준을 받아 쓴다. 기준을 다시 구하면 대상 브랜치가 그 사이 움직였을 때 다른 기준이 나올 수 있다. 그러면 변경 줄 검사(문장 검사 등)가 다른 변경을 본다. 범위는 러너마다 그 기준으로 `affected-tests.py`가 다시 판정한다.
 
 - 넓힘 판정이 범위를 구하지 못하면 `full`로 보고 러너 b를 띄운다. 러너 b는 스스로 다시 판정한다. 넓히지 않은 실행이면 시험 없이 바로 끝난다.
-- 마지막 `빌드·테스트·커버리지` job은 러너 a가 나눴으면 넓힘 판정, 러너 b의 나눈 시험, 커버리지 합치기가 모두 성공해야 통과시킨다. 넓힘 판정과 두 러너의 비교 기준이 같은지도 본다. 다르면 실패한다. 실패 이유는 로그에 남는다. 같으면 `비교 기준 일치:` 줄을 남긴다.
+- 마지막 `빌드·테스트·커버리지` job은 러너 a가 나눴으면 넓힘 판정과 러너 b의 나눈 시험이 성공해야 통과시킨다. 넓힘 판정과 두 러너의 비교 기준이 같은지도 본다. 다르면 실패한다. 실패 이유는 로그에 남는다. 같으면 `비교 기준 일치:` 줄을 남긴다.
+- 이 job은 적어도 한 러너가 이번 두 프로파일을 합쳐 목표를 통과했는지도 본다. 아무도 합치지 않았으면 실패한다. 통과하면 `커버리지 합침: 러너 …` 줄을 남긴다.
 - 러너 a가 나누지 않은 실행에서는 넓힘 판정의 실패·취소·건너뜀이 결과를 바꾸지 않는다. 넓힘 판정이 정하는 것은 러너 b를 띄울지뿐이다. 이때 러너 b가 나눈 시험을 돌았으면 두 판정이 다른 것이라 실패로 본다.
 - `check.sh --changed --shard`는 넓히지 않은 계획이면 종료 코드 2로 멈춘다. 조용히 고른 시험만 돌지 않는다.
 
@@ -545,37 +547,46 @@ Swift가 바뀌면 `--changed`가 그 가운데 안전 시험 선택 경우(`aff
 
 커버리지는 이렇게 합친다.
 
-1. 러너마다 이번 시험의 프로파일을 `coverage-shard-<a|b>.profdata`로 남긴다. 캐시 키에 쓰는 도구 체인 지문도 `coverage-shard-<a|b>.toolchain`으로 남긴다. 두 파일을 artifact(`coverage-shard-…`, 1일 보존)로 넘긴다.
-2. 러너 a는 시험 번들 실행 파일도 넘긴다(`coverage-bundles-…`). 약 580MB를 압축 1단계로 줄여 약 180MB다. 두 러너는 같은 소스·캐시로 빌드하므로 두 프로파일 모두 이 번들과 맞는다.
-3. 커버리지 합치기 job은 러너 a·b와 자기 도구 체인 지문을 대조한다. 하나라도 다르면 실패한다. 실패 이유는 로그에 남는다. 러너 b의 프로파일을 러너 a의 번들로 읽기 때문이다. 같으면 `도구 체인 일치:` 줄을 남긴다.
-4. 두 프로파일을 `llvm-profdata merge`로 합친다. 합친 실행 수는 한 러너에서 전체 시험을 돈 것과 같다. 그 뒤 전체 검사와 같은 `coverage` 함수가 `llvm-cov report`로 목표를 판정한다.
+1. 러너마다 이번 시험의 프로파일을 `coverage-shard-<a|b>.profdata`로 남긴다. 캐시 키에 쓰는 도구 체인 지문도 `coverage-shard-<a|b>.toolchain`으로 남긴다. 두 파일을 artifact(`coverage-shard-<a|b>-<실행>-<시도>`, 1일 보존)로 올린다.
+2. 올린 뒤 같은 실행에서 상대 러너의 프로파일을 찾는다(`상대 러너 프로파일 찾기`). 있으면 이 러너가 합친다. 없으면 이 러너는 합치지 않는다. 그때는 상대가 나중에 끝난 뒤 합친다.
+3. 합치는 러너는 자기 도구 체인 지문과 두 기록을 대조한다. 다르면 실패한다. 실패 이유는 로그에 남는다. 상대 러너의 프로파일을 자기 시험 번들로 읽기 때문이다. 같으면 `도구 체인 일치:` 줄을 남긴다.
+4. 두 프로파일을 `llvm-profdata merge`로 합친다. 합친 실행 수는 한 러너에서 전체 시험을 돈 것과 같다. 그 뒤 전체 검사와 같은 `coverage` 함수가 `llvm-cov report`로 목표를 판정한다. 시험 번들은 합치는 러너가 빌드한 것이다. 두 러너는 모두 번들을 빌드하므로 번들을 넘기지 않는다.
+5. 통과하면 합친 두 프로파일의 artifact ID를 job 출력 `merged`로 낸다. 로그에는 `커버리지 합침:` 줄이 남는다.
 
-합치기 job은 산출물을 이름이 아니라 artifact ID로 받는다. 러너는 넘기기 단계의 `artifact-id`를 job 출력으로 낸다. 합치기 job은 그 ID를 `actions/download-artifact`의 `artifact-ids`에 준다. 실패한 job만 다시 돌리면 다시 돌지 않은 job은 앞 시도의 출력을 그대로 쓴다([GitHub 문서](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)). 그래서 합치기만 다시 돌아도 각 러너가 실제로 넘긴 산출물을 받는다. 러너 b와 합치기만 다시 돌 때도 같다.
+두 러너가 함께 끝나도 적어도 하나는 상대 것을 본다. 러너는 자기 프로파일을 올린 뒤에 찾는다. `upload-artifact` v4는 올리기가 끝나면 산출물을 바로 REST API에 나열한다. [upload-artifact v4.6.2 README](https://github.com/actions/upload-artifact/blob/ea165f8d65b6e75b540449e92b4886f43607fa02/README.md#v4---whats-new)에 "immediately available in the UI and REST API"라고 적혀 있다.
 
-같은 실행의 다른 시도 산출물과 섞이지 않는다. 러너 a의 프로파일과 번들은 같은 job 출력에서 오므로 늘 같은 시도다.
+그래서 먼저 찾은 러너가 상대 것을 못 봤다면 상대의 올리기는 그 뒤에 끝났다. 상대는 그 뒤에 찾으므로 먼저 올라간 이쪽 것을 본다. 둘 다 합쳐도 결과는 같다.
 
-- 시도 번호가 붙은 이름으로 찾으면 부분 재실행에서 다시 돌지 않은 러너의 산출물을 찾지 못한다.
-- `actions/download-artifact`는 `github-token`·`run-id`가 없으면 런타임 토큰으로 지금 실행의 산출물을 나열한다. 이 경로가 앞 시도 산출물을 보여 준다는 공식 문서는 찾지 못했다. 그래서 두 입력을 모두 주어 REST API로 실행 전체를 나열한다. 이 job에만 `actions: read`를 더한다([download-artifact 입력](https://github.com/actions/download-artifact/blob/d3f86a106a0bac45b974a628896c90dbdf5c8093/action.yml)).
-- 넘겨받은 ID가 비면 합치기 job이 실패한다. 받은 프로파일이 러너마다 1개가 아니어도 실패한다. `download-artifact`는 찾지 못한 ID를 경고만 하기 때문이다.
+찾을 때 시도를 섞지 않는다. 산출물 이름의 시도 번호와 시도의 job 목록을 함께 본다.
+
+- 상대의 이번 시도 프로파일이 있으면 그것을 쓴다.
+- 상대 job이 이번 시도에서 돌고 있으면 합치지 않는다. 이번 시도에서 이미 끝난 job도 같다. 앞 시도의 프로파일이 남아 있어도 쓰지 않는다.
+- 상대 job이 이번 시도가 시작되기 전에 끝났으면 앞 시도 결과를 그대로 쓰는 job이다. 실패한 job만 다시 돌린 경우다. 그 job이 성공이었으면 상대의 가장 나중 시도 프로파일을 쓴다. 없으면(보존 1일이 지남) 실패한다.
+
+실패한 job만 다시 돌리면 다시 돌지 않은 job은 앞 시도의 출력을 그대로 쓴다([GitHub 문서](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)). 시도의 job 목록에도 그 job이 나온다. 다만 시작·끝 시각은 앞 시도 그대로다. 2026-12-01 실행 46610109646에서 확인했다. 그래서 러너 b만 다시 돌면 b가 앞 시도의 러너 a 프로파일로 합친다. 러너 a만 다시 돌 때도 같다.
+
+마지막 집계 job은 러너가 출력한 두 프로파일 ID(`profile-artifact`)와 `merged`를 견준다. 부분 재실행에서 다시 돌지 않은 러너의 `merged`는 앞 시도 값이다. 이번 프로파일 쌍과 다르면 세지 않는다.
+
+산출물 나열과 받기는 REST API로 한다. 실행의 산출물 목록에는 모든 시도의 산출물이 나온다. 받기는 `actions/download-artifact`에 찾은 ID와 `github-token`·`run-id`를 준다([download-artifact 입력](https://github.com/actions/download-artifact/blob/d3f86a106a0bac45b974a628896c90dbdf5c8093/action.yml)). 그래서 두 러너 job에만 `actions: read`를 더한다. API 호출이 실패하면 그 러너가 실패한다.
 
 줄 단위 lcov를 합치는 방법은 쓰지 않는다. `llvm-cov report`는 함수별 줄을 더해 세므로 lcov와 줄 수가 다르다. 2026-12-01 로컬 실측에서 report는 132,257줄, lcov는 94,037줄이었다. `--merge-coverage`의 결과는 두 프로파일을 손으로 합친 report와 파일 926개 모두 같았다.
 
 넓힌 실행은 쓰기 그룹 파일이 바뀌지 않아도 늘 합친다. 나누기 전의 넓힌 실행도 늘 전체 목표(쓰기·코어)를 봤기 때문이다.
 
-캐시는 두 러너가 같은 키·`restore-keys`로 받는다. 저장은 러너 a만 한다. 캐시 계열은 늘지 않는다. Job summary와 `check-logs-…` artifact는 러너마다 남는다. 이름은 `check-logs-changed-…`, `check-logs-changed-b-…`, `check-logs-coverage-merge-…`다.
+캐시는 두 러너가 같은 키·`restore-keys`로 받는다. 저장은 러너 a만 한다. 캐시 계열은 늘지 않는다. Job summary와 `check-logs-…` artifact는 러너마다 남는다. 이름은 `check-logs-changed-…`, `check-logs-changed-b-…`다. 합친 러너의 요약과 로그에 합치기 결과가 든다.
 
 러너 하나(`--shard`)의 통과와 커버리지 합치기는 통과 기록을 남기지 않는다. 통과 기록이 있어도 재사용하지 않는다. 러너 하나는 전체 검사가 아니다. 또 러너마다 커버리지 파일을 새로 만들어야 한다.
 
 ### 제한 시간
 
-검사 단계 제한은 45분, job 제한은 55분이다. 넓힌 changed의 두 러너도 같다. 커버리지 합치기 job은 10분이다. 검사 단계가 제한에 걸려도 요약, 로그 보존, 캐시 저장 단계가 돈다. 멈춘 시험은 그보다 먼저 [시험 멈춤 감시](#시험-멈춤-감시)가 끝낸다.
+검사 단계 제한은 45분, job 제한은 55분이다. 넓힌 changed의 두 러너도 같다. 러너 안 커버리지 합치기 단계는 10분이다. 검사 단계가 제한에 걸려도 요약, 로그 보존, 캐시 저장 단계가 돈다. 멈춘 시험은 그보다 먼저 [시험 멈춤 감시](#시험-멈춤-감시)가 끝낸다.
 
 `run_stress`는 기본값이 `false`라 푸시·PR이나 자동 스케줄로는 stress를 돌리지 않는다. 관련 변경을 수동 stress CI로 확인할 때는 이 입력을 켠다.
 
 마지막 `빌드·테스트·커버리지` job은 기존 필수 체크 이름을 유지한다. 이 job은 그 실행의 모든 검사 job이 성공해야 통과한다. 실패·취소·미실행은 통과시키지 않는다. 검사 job은 실행에 따라 다음 가운데 하나다.
 
 - changed 하나
-- 넓힌 changed의 넓힘 판정·러너 a·b와 커버리지 합치기
+- 넓힌 changed의 넓힘 판정·러너 a·b. 적어도 한 러너가 커버리지를 합쳐야 한다.
 - 릴리스의 coverage·release·선택한 stress
 
 한 검사가 실패해도 다른 검사 로그를 잃지 않도록 matrix의 `fail-fast`는 끈다.
@@ -657,7 +668,9 @@ inode는 다시 컴파일과 관계가 없다. 수정 시각이 다시 컴파일
 
 시험은 합성 픽스처만 쓴다. `DJC_HOME`과 `DJC_REKORDBOX_DIR`은 러너 임시 폴더에 둔다. 개인 라이브러리와 음원은 CI에 올리지 않는다. DB와 백업도 올리지 않는다.
 
-`GITHUB_TOKEN` 권한은 `contents: read`다. 커버리지 합치기 job만 `actions: read`를 더한다. 앞 시도의 산출물을 받기 위해서다([넓힌 changed 나누기](#넓힌-changed-나누기)). checkout 뒤에는 인증 정보를 보관하지 않는다. 별도 비밀값은 필요 없다. Actions 버전은 커밋 SHA로 고정한다.
+`GITHUB_TOKEN` 권한은 `contents: read`다. 검사 러너 job `verify`·`verify-b`만 `actions: read`를 더한다. 넓힌 실행에서 상대 러너의 산출물과 시도의 job 목록을 읽기 위해서다([넓힌 changed 나누기](#넓힌-changed-나누기)). 좁힌 실행과 릴리스 검사는 이 권한을 쓰지 않는다.
+
+checkout 뒤에는 인증 정보를 보관하지 않는다. 별도 비밀값은 필요 없다. Actions 버전은 커밋 SHA로 고정한다.
 
 포크 PR도 GitHub가 제공하는 임시 VM에서 `pull_request`로 실행한다. self-hosted 러너와 `pull_request_target`은 쓰지 않으므로 러너를 등록할 필요가 없다.
 
@@ -678,7 +691,8 @@ inode는 다시 컴파일과 관계가 없다. 수정 시각이 다시 컴파일
 - 가짜 시험이 멈추면 멈춤 감시가 종료 코드 124로 끝내는지. 이때 끝나지 않은 시험과 스택을 남기는지. 빌드 단계와 정한 초보다 짧은 침묵은 기다리는지.
 - `scripts/ci-base.sh`가 PR에서 merge-base를, 푸시에서 앞 끝을 내는지. 기준을 구할 수 없으면 비우는지.
 - `scripts/ci-mtimes.py`가 내용이 같은 파일만 기록한 수정 시각으로 되돌리는지. 바뀐 파일과 새 파일은 그대로 두는지.
-- 워크플로의 넓힌 changed 나누기 단계(`workflow-` 경우). 단계의 셸 본문을 꺼내 돌린다. 마지막 집계 job의 판정을 본다. 러너 b가 쓰는 비교 기준, 도구 체인 대조, 넘겨받은 산출물 ID 확인도 본다. job 사이 출력·권한 연결은 글자로 본다.
+- 워크플로의 넓힌 changed 나누기 단계(`workflow-` 경우). 단계의 셸 본문을 꺼내 돌려 마지막 집계 job의 판정, 러너 b의 비교 기준, 도구 체인 대조를 본다. job 사이 출력·권한 연결은 글자로 본다.
+- 상대 러너 프로파일 찾기와 합치기(`workflow-merge-` 경우). 가짜 REST API로 나중 러너만 합침, 함께 끝남, 상대 없음, 다시 실행(모두·러너 a만·러너 b만)을 본다.
 
 ## 푸시 뒤 관리자 확인
 

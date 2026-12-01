@@ -630,7 +630,7 @@ awk -v write_min="$write_min_files" -v only="$only" '
 
 fresh_profile() { rm -f "$PROF"; }
 
-# 나눈 실행(--shard): 러너 하나의 프로파일로는 목표를 판정할 수 없어 이번 시험의 프로파일만 남긴다(CI가 커버리지 합치기 job에 넘긴다).
+# 나눈 실행(--shard): 러너 하나의 프로파일로는 목표를 판정할 수 없어 이번 시험의 프로파일만 남긴다(CI가 상대 러너에 넘기고 나중에 끝난 러너가 합친다).
 keep_profile() {
     if [[ ! -f "$PROF" ]]; then print -r -- "커버리지 프로파일이 없습니다(이번 시험이 만들지 않음): $PROF" >&2; return 1; fi
     cp "$PROF" "$log_dir/coverage-shard-$shard.profdata"
@@ -639,7 +639,7 @@ keep_profile() {
 
 # --merge-coverage <폴더>: 폴더 아래 두 러너의 프로파일(coverage-shard-a·b.profdata)을 llvm-profdata로 합쳐 $PROF에 두고
 # 전체 검사와 같은 coverage로 판정한다(쓰기 80%·코어 60%). 합친 실행 수는 한 러너에서 전체 시험을 돈 것과 같다.
-# 시험 번들 실행 파일(.build/out/Products/Debug)은 CI가 러너 a의 것을 받아 둔다. 두 러너는 같은 소스·캐시로 빌드한다.
+# 시험 번들 실행 파일(.build/out/Products/Debug)은 합치는 러너가 빌드한 것을 읽는다. 두 러너는 같은 소스·도구 체인으로 모든 번들을 빌드한다.
 # 줄 단위 lcov를 합치는 방법은 쓰지 않는다: llvm-cov report는 함수별 줄을 더해 세어 lcov와 줄 수가 다르다(#426 실측).
 merge_coverage() {
     local folder=$1 part found inputs=() objects
