@@ -1091,9 +1091,22 @@ AFFECTED_CASES = {
     # 파일을 옮기면 지도 when이 다른 파일에 맞아도 안전 Suite를 못 고를 수 있다. 전체 test-check가 늘 돌던 CI 단계를 대신한다.
     "affected-selection": (["Tests/DJCDomainTests/FooTests.swift"], "tests",
                            ["DJCDomainTests.FooTests"], [], ["DJCDomainTests"], ["imports", "selection"], "안전 시험 선택"),
+    # 시험 지도·선택 실행 목록만 바뀌면 검사 스크립트 회귀 전체 대신 실제 지도·목록 경우만 돈다(#420). 다른 검사 스크립트가
+    # 함께 바뀌면 그 회귀 전체가 돈다.
+    "affected-map-only": (["scripts/test-map.txt"], "none", [], [], [], ["selection"], "optin-real"),
+    "affected-optin-only": (["scripts/optin-suites.txt"], "none", [], [], [], ["selection"], "optin-real"),
+    "affected-map-and-optin": (["scripts/test-map.txt", "scripts/optin-suites.txt"], "none", [], [], [], ["selection"], "optin-real"),
+    "affected-map-and-swift": (["scripts/test-map.txt", "Tests/DJCDomainTests/FooTests.swift"], "tests",
+                               ["DJCDomainTests.FooTests"], [], ["DJCDomainTests"], ["imports", "selection"], "optin-real"),
+    "affected-map-github": ([".github/workflows/check.yml", "scripts/test-map.txt"], "full", [], [], [], [], ".github"),
+    "affected-map-with-script": (["scripts/test-map.txt", "scripts/optin-suites.txt", "scripts/ci-base.sh"], "none",
+                                 [], [], [], ["scripts"], "test-check.py"),
     "affected-imports-only": (["scripts/import-debt.txt"], "none", [], [], [], ["imports"], "모듈 경계"),
     "affected-deleted-test": (["Tests/DJCDomainTests/GoneTests.swift"], "build", [], [], [], ["imports"], "지운"),
 }
+
+
+MAP_SELECTION_CASES = {"affected-map-only", "affected-optin-only", "affected-map-and-optin", "affected-map-and-swift"}
 
 
 def check_affected(case, files, scope, suites, whole, targets, checks, reason):
@@ -1102,7 +1115,7 @@ def check_affected(case, files, scope, suites, whole, targets, checks, reason):
         make_synthetic_repo(root)
         if case == "affected-docs-with-checker":
             (root / "scripts/check-docs.py").write_text("print('문서 검사')\n")
-        if case == "affected-selection":
+        if case in ("affected-selection", "affected-optin-only") or case.startswith("affected-map-"):
             (root / "scripts/test-check.py").write_text("print('검사 스크립트 회귀')\n")
         if case in ("affected-harness", "affected-harness-self"):
             (root / "scripts/test-harness.py").write_text("print('훅 검사')\n")
@@ -1138,9 +1151,18 @@ def check_affected(case, files, scope, suites, whole, targets, checks, reason):
             assert reason in text, f"이유에 {reason!r} 없음: {text}"
         enabled = sorted(name for name, on in plan["checks"].items() if on)
         assert scope == "full" or enabled == sorted(checks), f"켠 검사 불일치: {enabled}"
+        # check.sh가 안전 시험 선택 검사에 넘길 test-check.py 인자. 지도·목록이 바뀌면 실제 목록 경우(optin-real)도 붙인다.
+        if scope != "full":
+            want = (["affected-real-map", "safety-"] + (["optin-real"] if case in MAP_SELECTION_CASES else [])
+                    if "selection" in checks else [])
+            assert plan["selection"] == want, f"선택 검사 인자 {plan['selection']}, 기대값 {want}"
         # check.sh를 바꾸면 전체로 넓히면서 검사 스크립트 회귀도 돈다(전체 검사만으로는 test-check.py가 돌지 않는다).
         if case == "affected-check-script-widens":
-            assert plan["checks"]["scripts"], f"check.sh를 바꿨는데 검사 스크립트 회귀를 켜지 않음: {enabled}"
+            assert plan["checks"]["scripts"], f"check.sh로 넓혔는데 검사 스크립트 회귀를 켜지 않음: {enabled}"
+        # .github/**는 검사 스크립트가 아니므로 지도와 함께 바뀌어도 넓힌 실행에서 선택 검사만 돈다(#420)
+        if case == "affected-map-github":
+            assert not plan["checks"]["scripts"] and plan["selection"] == ["affected-real-map", "safety-", "optin-real"], \
+                f"지도와 .github만 바뀌었는데 선택 검사가 아님: {enabled} {plan['selection']}"
         assert {"selectedSuites", "totalSuites"} <= set(plan["counts"]) and plan["counts"]["totalSuites"] == 9, \
             f"Suite 수 누락: {plan['counts']}"
         if case == "affected-safety-map":
@@ -1158,6 +1180,15 @@ def check_affected_extra(case):
             make_synthetic_repo(root, SYNTHETIC_MAP + "\ngroup stale\nwhen Sources/DJCDomain/Foo.swift\nsuite DJCDomainTests.GoneTests\n")
             result = run_affected(root, "--files", "Sources/DJCDomain/Foo.swift", "--json")
             assert result.returncode == 2 and "GoneTests" in result.stderr, f"없는 Suite를 지도에서 거부하지 않음\n{result.stdout}{result.stderr}"
+        elif case == "affected-map-check-selection":
+            # 지도 묶음이 check selection으로 켠 선택 검사도 인자 없이 회귀 전체를 부르지 않는다
+            make_synthetic_repo(root, SYNTHETIC_MAP + "\ngroup selection-check\nwhen .editorconfig\ncheck selection\n")
+            (root / ".editorconfig").write_text("root = true\n")
+            result = run_affected(root, "--check-map")
+            assert result.returncode == 0, f"합성 지도를 거부함\n{result.stdout}{result.stderr}"
+            plan = affected_json(root, ".editorconfig")
+            assert plan["checks"]["selection"] and plan["selection"] == ["affected-real-map", "safety-"], \
+                f"지도로 켠 선택 검사의 인자: {plan['checks']} {plan['selection']}"
         elif case == "affected-dump-cache":
             # Package.swift가 같으면 dump-package를 다시 부르지 않고, 바뀌면 다시 만든다.
             make_synthetic_repo(root)
@@ -1247,7 +1278,7 @@ def check_affected_extra(case):
             assert shown == "tests|DJCApplicationTests DJCDomainTests", f"eval 결과: {shown!r}"
 
 
-AFFECTED_EXTRA = ["affected-map-missing-suite", "affected-dump-cache", "affected-git-base", "affected-bad-base",
+AFFECTED_EXTRA = ["affected-map-missing-suite", "affected-map-check-selection", "affected-dump-cache", "affected-git-base", "affected-bad-base",
                   "affected-shell-format", "affected-map-stale-when", "affected-git-rename"]
 
 
@@ -1870,14 +1901,26 @@ CHANGED_CASES = {
     "changed-docs": (["--changed"], ["docs/ci.md"], "ok", 0, [], ["빌드·시험 없음", "통과: changed"]),
     "changed-docs-checker": (["--changed"], ["docs/ci.md"], "ok", 0, [], ["문서 검사 통과", "check-prose.py 합성 출력"]),
     "changed-docs-checker-fail": (["--changed"], ["docs/ci.md"], "ok", 1, [], ["문서 검사 실패"]),
-    "changed-scripts": (["--changed"], ["scripts/test-map.txt"], "ok", 0, [], ["검사 스크립트 회귀: 1개 중 1개 통과"]),
+    # 시험 지도·선택 실행 목록만 바뀌면 회귀 전체 대신 안전 시험 선택 검사만 돈다(#420). 인자는 CHANGED_SCRIPT_CALLS
+    "changed-scripts": (["--changed"], ["scripts/test-map.txt"], "ok", 0, [], ["안전 시험 선택", "통과: changed"]),
+    "changed-optin-only": (["--changed"], ["scripts/optin-suites.txt"], "ok", 0, [], ["안전 시험 선택", "통과: changed"]),
+    "changed-map-and-optin": (["--changed"], ["scripts/test-map.txt", "scripts/optin-suites.txt"], "ok", 0, [],
+                              ["안전 시험 선택", "통과: changed"]),
+    "changed-map-with-script": (["--changed"], ["scripts/test-map.txt", "scripts/optin-suites.txt", "scripts/ci-base.sh"], "ok", 0, [],
+                                ["검사 스크립트 회귀: 1개 중 1개 통과", "통과: changed"]),
     # 넓힌 --changed는 전체 시험·경계·번역·문서·커버리지를 돌되 릴리스 앱 빌드는 뺀다(릴리스 검사의 몫)
     "changed-widen": (["--changed"], ["Package.swift"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
                       ["전체 검사로 넓힙니다", "Package.swift", "목표 60%", "통과: full", RELEASE_LATER]),
     "changed-widen-release-fail": (["--changed"], ["Package.swift"], "release-fail", 0, [DEBUG, TRANSLATIONS, TEST],
                                    ["통과: full", RELEASE_LATER]),
     "changed-widen-scripts": (["--changed"], ["Package.swift", "scripts/test-map.txt"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
-                              ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "check-docs.py 합성 출력", "통과: full"]),
+                              ["전체 검사로 넓힙니다", "안전 시험 선택", "check-docs.py 합성 출력", "통과: full"]),
+    # .github/**로 넓혀도 검사 스크립트 쪽 변경이 지도뿐이면 선택 검사만 돈다. check.sh로 넓히면 회귀 전체가 돈다
+    "changed-widen-github-map": (["--changed"], [".github/workflows/check.yml", "scripts/test-map.txt"], "ok", 0,
+                                 [DEBUG, TRANSLATIONS, TEST], ["전체 검사로 넓힙니다", "안전 시험 선택", "통과: full"]),
+    "changed-widen-check-script-map": (["--changed"], ["scripts/check.sh", "scripts/test-map.txt"], "ok", 0,
+                                       [DEBUG, TRANSLATIONS, TEST],
+                                       ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: full"]),
     "changed-widen-check-script": (["--changed"], ["scripts/check.sh"], "ok", 0, [DEBUG, TRANSLATIONS, TEST],
                                    ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", "통과: full"]),
     "changed-imports-script": (["--changed"], ["scripts/check-imports.py"], "ok", 0, [],
@@ -1924,6 +1967,17 @@ CHANGED_CASES = {
 }
 
 
+# scripts/test-check.py를 부를 때의 인자(빈 문자열은 인자 없는 회귀 전체). 여기 없는 경우는 부르지 않아야 한다.
+SELECTION = "affected-real-map safety-"
+CHANGED_SCRIPT_CALLS = {
+    "changed-scripts": [SELECTION + " optin-real"], "changed-optin-only": [SELECTION + " optin-real"],
+    "changed-map-and-optin": [SELECTION + " optin-real"], "changed-widen-scripts": [SELECTION + " optin-real"],
+    "changed-selection": [SELECTION], "changed-widen-selection": [SELECTION],
+    "changed-map-with-script": [""], "changed-widen-github-map": [SELECTION + " optin-real"], "changed-widen-check-script": [""],
+    "changed-widen-check-script-map": [""], "changed-imports-script": [""],
+}
+
+
 def check_changed(case, arguments, changed, mode, expected, expected_calls, notes):
     with tempfile.TemporaryDirectory(prefix="djc-check-changed-") as directory:
         root = Path(directory)
@@ -1933,10 +1987,9 @@ def check_changed(case, arguments, changed, mode, expected, expected_calls, note
             code = 1 if case.endswith("fail") else 0
             word = "실패" if code else "통과"
             (root / "scripts/check-docs.py").write_text(f"import sys\nprint('문서 검사 {word}')\nsys.exit({code})\n")
-        if case in {"changed-scripts", "changed-widen-scripts", "changed-widen-check-script", "changed-imports-script",
-                    "changed-selection", "changed-widen-selection"}:
+        if case in CHANGED_SCRIPT_CALLS:
             (root / "scripts/test-check.py").write_text(
-                "import sys\nopen('script-calls.txt', 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "import json, sys\nopen('script-calls.txt', 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
                 "print('검사 스크립트 회귀: 1개 중 1개 통과')\n")
         env = check_env(root, mode, CHANGED="\n".join(changed))
         result = run_check(root, env, *arguments)
@@ -1954,10 +2007,17 @@ def check_changed(case, arguments, changed, mode, expected, expected_calls, note
             assert len(list((root / ".build/check-logs").glob("run.*"))) == 1, "재사용인데 로그 폴더를 만듦"
             return
         # 검사 스크립트가 바뀌면 test-check.py 전체, Swift만 바뀌면 실제 지도 경우만 돈다
-        if (root / "script-calls.txt").exists() or case in {"changed-selection", "changed-widen-selection"}:
-            calls = (root / "script-calls.txt").read_text().splitlines()
-            want = ["affected-real-map safety-"] if case in {"changed-selection", "changed-widen-selection"} else [""]
+        if case in CHANGED_SCRIPT_CALLS:
+            lines = (root / "script-calls.txt").read_text().splitlines() if (root / "script-calls.txt").exists() else []
+            calls = [json.loads(line) for line in lines]
+            want = [expected.split() for expected in CHANGED_SCRIPT_CALLS[case]]
             assert calls == want, f"test-check.py 인자: {calls}, 기대값 {want}"
+            # 실제로 돈 단계 이름: 회귀 전체면 검사 스크립트 회귀, 선택 경우면 안전 시험 선택 검사만 timings.tsv에 남는다
+            runs = list((root / ".build/check-logs").glob("run.*"))
+            stages = [line.split("\t")[0] for line in (runs[0] / "timings.tsv").read_text().splitlines()[1:]] if len(runs) == 1 else []
+            full = want == [[]]
+            assert ("검사 스크립트 회귀" in stages) == full and any(s.startswith("안전 시험 선택") for s in stages) == (not full), \
+                f"timings.tsv 단계: {stages}"
         if case == "changed-docs-checker":
             light = (root / "light-calls.txt").read_text().splitlines()
             assert light == ["check-prose.py --base synthetic-base"], f"문장 검사를 --changed 기준으로 부르지 않음: {light}"
