@@ -39,6 +39,8 @@ paths:
 - **HAR-40** Swift나 시험 지도·선택 실행 목록을 바꾼 `--changed`의 안전 시험 선택 검사(`test-check.py affected-real-map safety-`, 지도·목록이면 `optin-real`도)를 빼지 않는다. 다른 검사 스크립트가 함께 바뀌어 회귀 전체가 돌면 그 안에 든다. 선택에서 빠진 회귀를 찾으면 `scripts/test-map.txt`에 줄을 더한다. 선택 검사의 범위는 [docs/ci.md의 CI 구성](../../docs/ci.md#ci-구성)에 있다.
 - **HAR-41** 시험 단계 멈춤 감시는 끄지 않는다. 기준 초는 `DJC_CHECK_STALL_SECONDS`다. 기본값은 300초다. 멈춘 실행은 종료 코드 124로 끝난다. 느린 시험이 걸리면 먼저 시험을 고친다. 고칠 수 없을 때만 값을 늘린다.
 - **HAR-42** 넓힌 `--changed`는 릴리스 앱 빌드를 뺀 전체 검사를 돈다. 릴리스 빌드는 릴리스 검사(인자 없는 `check.sh`·`--release`)의 몫이다. 이 통과 기록은 인자 없는 전체 검사를 대신하지 않는다. CI의 기준 없는 changed job도 `--coverage`를 돈다.
+  - CI는 넓힌 changed를 러너 두 대에 나눠 돈다(`--shard a|b`). 두 러너 모두 시험 번들을 모두 빌드한다(HAR-44).
+  - 커버리지 목표는 `--merge-coverage`가 두 러너의 커버리지를 합쳐 본다. 나눠도 빼는 검사는 없다. 설명은 `docs/ci.md` "넓힌 changed 나누기"에 있다.
 
 ## 워크트리 작업 표시
 

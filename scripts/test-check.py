@@ -350,6 +350,19 @@ esac
 exit 0
 ''')
     (root / "bin/xcrun").write_text(r'''#!/bin/sh
+echo "$*" >> xcrun-calls.txt
+# llvm-profdata merge(나눈 실행의 커버리지 합치기): 받은 프로파일 이름을 -o 파일에 적는다.
+if [ "$1" = llvm-profdata ]; then
+    [ "$CASE" = profdata-fail ] && exit 35
+    out="" inputs=""
+    shift 2
+    while [ $# -gt 0 ]; do
+        case "$1" in -o) out=$2; shift ;; -sparse) ;; *) inputs="$inputs $(cat "$1")" ;; esac
+        shift
+    done
+    echo "합친 프로파일:$inputs" > "$out"
+    exit 0
+fi
 [ "$CASE" = coverage-fail ] && exit 27
 [ "$CASE" = empty-coverage ] && exit 0
 if [ "$CASE" = low-coverage ]; then missed=99; else missed=5; fi
@@ -2319,6 +2332,201 @@ def check_ci_mtimes(case):
         assert f"되돌림 {len(same) + 1}개" in out, f"되돌린 수를 알리지 않음: {out}"
 
 
+# 넓힌 실행을 두 러너로 나누기(#426): --shard a는 RekordboxKitTests·번역·검사 스크립트 회귀, --shard b는 나머지 시험과
+# 모듈 경계·문서·훅·시험 지도 검사를 돈다. 두 러너 모두 모든 시험 번들을 빌드하고(HAR-44) 커버리지 목표는 판정하지 않고
+# 이번 시험의 프로파일을 남긴다. 목표는 --merge-coverage가 두 프로파일을 llvm-profdata로 합쳐 전체 검사와 같은 판정으로 본다.
+SHARD_A_TEST = TEST + r" --filter ^RekordboxKitTests\."
+SHARD_B_TEST = TEST + r" --skip ^RekordboxKitTests\."
+# (인자, 바뀐 파일, 가짜 명령 동작, 종료코드, swift 호출, 출력에 있어야 할 말, 없어야 할 말, test-check.py 인자 또는 None)
+SHARD_CASES = {
+    "shard-coverage-a": (["--coverage", "--shard", "a"], [], "ok", 0, [DEBUG, TRANSLATIONS, SHARD_A_TEST],
+                         ["러너 a 프로파일", "✔ 통과: coverage · 러너 a"],
+                         ["모듈 경계 규칙: 위반 0개", "check-docs.py 합성 출력", "시험 지도 검사", "목표 80%", "목표 60%"], None),
+    "shard-coverage-b": (["--coverage", "--shard", "b"], [], "ok", 0, [DEBUG, SHARD_B_TEST],
+                         ["러너 b 프로파일", "모듈 경계 규칙: 위반 0개", "check-docs.py 합성 출력", "시험 지도 검사"],
+                         ["번역(", "목표 80%", "목표 60%"], None),
+    # 기준이 있어도 check.sh가 바뀌어 넓힌 실행: 검사 스크립트 회귀는 러너 a가 돈다
+    "shard-changed-a": (["--changed", "--base", "abc123", "--shard", "a"], ["scripts/check.sh"], "ok", 0,
+                        [DEBUG, TRANSLATIONS, SHARD_A_TEST],
+                        ["전체 검사로 넓힙니다", "검사 스크립트 회귀: 1개 중 1개 통과", RELEASE_LATER, "changed → full · 러너 a"],
+                        ["모듈 경계 규칙: 위반 0개", "check-docs.py 합성 출력", "목표 80%"], [""]),
+    "shard-changed-b": (["--changed", "--base", "abc123", "--shard", "b"], ["scripts/check.sh"], "ok", 0, [DEBUG, SHARD_B_TEST],
+                        ["전체 검사로 넓힙니다", "모듈 경계 규칙: 위반 0개", "check-prose.py 합성 출력", "changed → full · 러너 b"],
+                        ["번역(", "목표 80%"], []),
+    "shard-changed-selection-a": (["--changed", "--shard", "a"], ["Package.swift", "Tests/DJCDomainTests/FooTests.swift"], "ok", 0,
+                                  [DEBUG, TRANSLATIONS, SHARD_A_TEST], ["전체 검사로 넓힙니다", "안전 시험 선택"],
+                                  ["check-docs.py 합성 출력"], [SELECTION]),
+    "shard-changed-selection-b": (["--changed", "--shard", "b"], ["Package.swift", "Tests/DJCDomainTests/FooTests.swift"], "ok", 0,
+                                  [DEBUG, SHARD_B_TEST], ["전체 검사로 넓힙니다", "check-docs.py 합성 출력"], [], []),
+    # 넓히지 않은 --changed는 나누지 않는다(워크플로의 넓힘 판정과 어긋나면 조용히 좁히지 않고 멈춘다)
+    "shard-changed-narrow": (["--changed", "--shard", "a"], ["Tests/DJCDomainTests/FooTests.swift"], "ok", 2, [],
+                             ["--shard는 전체로 넓힌 실행에만"], [], None),
+    "shard-test-fail": (["--coverage", "--shard", "a"], [], "test-fail", 26, [DEBUG, TRANSLATIONS, SHARD_A_TEST],
+                        ["실패한_시험", "✘ 실패: coverage · 러너 a"], ["러너 a 프로파일"], None),
+    "shard-zero-tests": (["--coverage", "--shard", "b"], [], "zero-tests", 1, [DEBUG, SHARD_B_TEST],
+                         ["실제로 완료한 시험이 없습니다"], ["러너 b 프로파일"], None),
+    "shard-stale-profile": (["--coverage", "--shard", "a"], [], "stale-profile", 1, [DEBUG, TRANSLATIONS, SHARD_A_TEST],
+                            ["커버리지 프로파일이 없습니다"], [], None),
+    "shard-bad-value": (["--coverage", "--shard", "c"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-missing-value": (["--coverage", "--shard"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-alone": (["--shard", "a"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-twice": (["--coverage", "--shard", "a", "--shard", "b"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-quick": (["--quick", "--filter", "SampleTests", "--shard", "a"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-release": (["--release", "--shard", "a"], [], "ok", 2, [], ["--shard"], [], None),
+    "shard-stress": (["--stress", "--shard", "b"], [], "ok", 2, [], ["--shard"], [], None),
+}
+
+
+def check_shard(case, arguments, changed, mode, expected, expected_calls, notes, absent, script_calls):
+    with tempfile.TemporaryDirectory(prefix="djc-check-shard-") as directory:
+        root = Path(directory)
+        prepare(root)
+        make_synthetic_repo(root)
+        if script_calls is not None:
+            (root / "scripts/test-check.py").write_text(
+                "import json, sys\nopen('script-calls.txt', 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "print('검사 스크립트 회귀: 1개 중 1개 통과')\n")
+        env = check_env(root, mode, **({"CHANGED": "\n".join(changed)} if changed else {}))
+        result = run_check(root, env, *arguments)
+        output = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{output}"
+        assert swift_calls(root) == expected_calls, f"검사 범위 불일치: {swift_calls(root)}\n{output}"
+        for note in notes:
+            assert note in output, f"출력에 {note!r} 없음\n{output}"
+        for word in absent:
+            assert word not in output, f"출력에 {word!r}가 있음\n{output}"
+        assert not (root / "xcrun-calls.txt").exists(), "러너 하나의 프로파일로 커버리지를 보고함(목표는 합치기가 본다)"
+        if expected == 2:
+            assert not list((root / ".build/check-logs").glob("run.*/coverage-shard-*")), "거부한 인자로 프로파일을 남김"
+            return
+        if script_calls is not None:
+            lines = (root / "script-calls.txt").read_text().splitlines() if (root / "script-calls.txt").exists() else []
+            want = [expected.split() for expected in script_calls]
+            assert [json.loads(line) for line in lines] == want, f"test-check.py 인자: {lines}, 기대값 {want}"
+        run, = (root / ".build/check-logs").glob("run.*")
+        shard = arguments[arguments.index("--shard") + 1]
+        assert (run / "exit-code.txt").read_text().strip() == str(expected), "종료코드 보존 누락"
+        assert f"shard={shard}" in (run / "run-info.txt").read_text(), "run-info에 러너를 남기지 않음"
+        kept = run / f"coverage-shard-{shard}.profdata"
+        if expected == 0:
+            # 이번 시험이 만든 프로파일(가짜 swift test가 쓴 내용)을 그대로 남긴다
+            assert kept.exists() and kept.read_text() == "합성 프로파일", f"러너 {shard}가 이번 시험의 프로파일을 남기지 않음"
+        else:
+            assert not kept.exists(), "실패한 러너가 프로파일을 남김"
+        # 안전 장치: 임시 DJC_HOME·DJC_REKORDBOX_DIR, 키 유도 장치 표지
+        if (root / "env.txt").exists():
+            values = {part for line in (root / "env.txt").read_text().splitlines() for part in line.split("\t")}
+            assert all(value.startswith(str(run.resolve())) for value in values), f"임시 DJC_HOME·DJC_REKORDBOX_DIR을 주지 않음: {values}"
+        marker = (root / "kdf-env.txt").read_text().splitlines() if (root / "kdf-env.txt").exists() else []
+        assert marker == ["1"] * len(marker), f"나눈 실행의 시험이 키 유도 장치 표지를 받지 않음: {marker}"
+        # 나눈 실행 하나는 전체 검사가 아니다: 통과 기록을 남기지 않는다(다음 --changed·전체 검사가 재사용하면 안 된다)
+        assert not (root / ".build/check-logs/last-pass").exists(), "러너 하나의 통과를 통과 기록으로 남김"
+        stages = [line.split("\t")[0] for line in (run / "timings.tsv").read_text().splitlines()[1:]]
+        light = {"모듈 경계 규칙(import·핵심부 API·빚 목록)", "문서 검사(check-docs)", "훅 검사(test-harness)", "시험 지도 검사(test-map)"}
+        assert shard == "a" or not any(s.startswith(("검사 스크립트 회귀", "안전 시험 선택")) for s in stages), \
+            f"러너 b가 검사 스크립트 회귀·선택 검사를 돎: {stages}"
+        if shard == "a":
+            assert not light & set(stages), f"러너 a가 가벼운 검사를 돎: {stages}"
+        elif expected == 0:
+            assert light <= set(stages), f"러너 b가 가벼운 검사를 빠뜨림: {stages}"
+
+
+def check_shard_no_reuse():
+    """같은 작업 트리의 전체 통과가 있어도 러너는 다시 돈다(그 러너의 프로파일이 있어야 합친다)."""
+    with tempfile.TemporaryDirectory(prefix="djc-check-shard-") as directory:
+        root = Path(directory)
+        prepare(root)
+        make_synthetic_repo(root)
+        env = check_env(root)
+        full = run_check(root, env, "--coverage")
+        assert full.returncode == 0 and (root / ".build/check-logs/last-pass").exists(), full.stdout
+        before = len(swift_calls(root))
+        for _ in range(2):
+            again = run_check(root, env, "--coverage", "--shard", "b")
+            assert again.returncode == 0 and "재사용:" not in again.stdout, "러너를 통과 기록으로 건너뜀\n" + again.stdout
+        assert len(swift_calls(root)) == before + 4, f"러너를 다시 돌리지 않음: {swift_calls(root)}"
+        assert len(list((root / ".build/check-logs").glob("run.*/coverage-shard-b.profdata"))) == 2, "러너 프로파일을 남기지 않음"
+
+
+# --merge-coverage <폴더>: 폴더 아래 두 러너의 프로파일(coverage-shard-a·b.profdata)을 llvm-profdata merge로 합쳐 $PROF에 두고
+# 전체 검사와 같은 커버리지 보고·목표(쓰기 80%·코어 60%)를 본다. 시험 번들은 작업 트리의 .build에 있어야 한다(CI는 러너 a의 것을 받는다).
+PROFILE = ".build/out/Products/Debug/codecov/default.profdata"
+# (러너별 프로파일: 상대 경로 → 내용, 가짜 명령 동작, 종료코드, 출력에 있어야 할 말)
+MERGE_CASES = {
+    "merge-coverage-ok": ({"a/coverage-shard-a.profdata": "A", "b/run.x/coverage-shard-b.profdata": "B"}, "ok", 0,
+                          ["✔ 쓰기", "(파일 66개,", "목표 80%", "목표 60%", "✔ 통과: merge"]),
+    "merge-coverage-low": ({"a/coverage-shard-a.profdata": "A", "b/coverage-shard-b.profdata": "B"}, "low-coverage", 1, ["✘ 쓰기"]),
+    "merge-coverage-missing-write-file": ({"a/coverage-shard-a.profdata": "A", "b/coverage-shard-b.profdata": "B"},
+                                          "missing-write-file", 1, ["쓰기 그룹에 UsbWriter.swift가 없습니다"]),
+    "merge-coverage-profdata-fail": ({"a/coverage-shard-a.profdata": "A", "b/coverage-shard-b.profdata": "B"}, "profdata-fail", 35,
+                                     ["✘ 커버리지 합치기"]),
+    "merge-coverage-missing-b": ({"a/coverage-shard-a.profdata": "A"}, "ok", 1, ["coverage-shard-b.profdata", "0개"]),
+    "merge-coverage-two-a": ({"a/coverage-shard-a.profdata": "A", "a2/coverage-shard-a.profdata": "A",
+                              "b/coverage-shard-b.profdata": "B"}, "ok", 1, ["coverage-shard-a.profdata", "2개"]),
+    "merge-coverage-no-bundles": ({"a/coverage-shard-a.profdata": "A", "b/coverage-shard-b.profdata": "B"}, "ok", 1,
+                                  ["커버리지를 읽을 시험 번들이 없습니다"]),
+}
+
+
+def check_merge(case, profiles, mode, expected, notes):
+    with tempfile.TemporaryDirectory(prefix="djc-check-merge-") as directory:
+        root = Path(directory)
+        prepare(root)
+        if case == "merge-coverage-no-bundles":
+            for bundle in (root / ".build/out/Products/Debug").glob("*Tests.xctest"):
+                shutil.rmtree(bundle)
+        for relative, content in profiles.items():
+            (root / "shards" / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / "shards" / relative).write_text(content)
+        result = run_check(root, check_env(root, mode), "--merge-coverage", str(root / "shards"))
+        output = result.stdout + result.stderr
+        assert result.returncode == expected, f"종료코드 {result.returncode}, 기대값 {expected}\n{output}"
+        for note in notes:
+            assert note in output, f"출력에 {note!r} 없음\n{output}"
+        assert not swift_calls(root), f"합치기가 빌드·시험을 부름: {swift_calls(root)}"
+        assert not (root / ".build/check-logs/last-pass").exists(), "합치기를 통과 기록으로 남김"
+        run, = (root / ".build/check-logs").glob("run.*")
+        assert (run / "exit-code.txt").read_text().strip() == str(expected), "종료코드 보존 누락"
+        calls = (root / "xcrun-calls.txt").read_text().splitlines() if (root / "xcrun-calls.txt").exists() else []
+        if case in ("merge-coverage-missing-b", "merge-coverage-two-a", "merge-coverage-no-bundles"):
+            assert not calls, f"프로파일·번들을 확인하기 전에 합침: {calls}"
+            return
+        merge = [line for line in calls if line.startswith("llvm-profdata merge")]
+        assert len(merge) == 1 and merge[0].endswith(f"-o {PROFILE}"), f"두 프로파일을 $PROF로 합치지 않음: {calls}"
+        if case == "merge-coverage-profdata-fail":
+            return
+        # 지난 프로파일이 아니라 두 러너의 프로파일을 합친 것을 읽는다(a·b 순서)
+        assert (root / PROFILE).read_text().strip() == "합친 프로파일: A B", (root / PROFILE).read_text()
+        report = [line for line in calls if line.startswith("llvm-cov report")]
+        assert len(report) == 1 and f"-instr-profile {PROFILE}" in report[0], f"합친 프로파일로 보고하지 않음: {calls}"
+        for bundle in ("DJCDomainTests", "RekordboxKitTests", "djcTests", "DJCApplicationTests"):
+            assert f"{bundle}.xctest/Contents/MacOS/{bundle}" in report[0], f"{bundle} 번들을 읽지 않음: {report[0]}"
+        if case == "merge-coverage-ok":
+            again = run_check(root, check_env(root), "--merge-coverage", str(root / "shards"))
+            assert again.returncode == 0 and "재사용:" not in again.stdout, "합치기를 재사용함\n" + again.stdout
+
+
+MERGE_ARGUMENT_CASES = {
+    "merge-coverage-no-folder": ["--merge-coverage"],
+    "merge-coverage-empty-folder": ["--merge-coverage", ""],
+    "merge-coverage-option-folder": ["--merge-coverage", "--coverage"],
+    "merge-coverage-with-mode": ["--coverage", "--merge-coverage", "shards"],
+    "merge-coverage-with-shard": ["--merge-coverage", "shards", "--shard", "a"],
+    "merge-coverage-extra": ["--merge-coverage", "shards", "more"],
+}
+
+
+def check_merge_arguments(case, arguments):
+    with tempfile.TemporaryDirectory(prefix="djc-check-merge-") as directory:
+        root = Path(directory)
+        prepare(root)
+        (root / "shards").mkdir()
+        result = run_check(root, check_env(root), *arguments)
+        assert result.returncode == 2, f"종료코드 {result.returncode}, 기대값 2\n{result.stdout}{result.stderr}"
+        assert not swift_calls(root), "거부한 인자로 빌드함"
+        assert not (root / "xcrun-calls.txt").exists(), "거부한 인자로 프로파일을 합침"
+
+
 # 인자로 경우 이름의 일부를 주면 그것만 돈다(예: scripts/test-check.py affected changed). 인자가 없으면 전부.
 ONLY = sys.argv[1:]
 
@@ -2352,6 +2560,10 @@ runs += [(case, check_write_requirements, arguments) for case, arguments in WRIT
 runs += [(case, check_reuse, (case,)) for case in REUSE_CASES]
 runs += [(case, check_usb_release, arguments) for case, arguments in USB_RELEASE_CASES.items()]
 runs += [(case, check_changed, (case, *arguments)) for case, arguments in CHANGED_CASES.items()]
+runs += [(case, check_shard, (case, *arguments)) for case, arguments in SHARD_CASES.items()]
+runs += [("shard-no-reuse", check_shard_no_reuse, ())]
+runs += [(case, check_merge, (case, *arguments)) for case, arguments in MERGE_CASES.items()]
+runs += [(case, check_merge_arguments, (case, arguments)) for case, arguments in MERGE_ARGUMENT_CASES.items()]
 runs += [(case, check_bundles, (case, *arguments)) for case, arguments in BUNDLE_CASES.items()]
 runs += [("bundles-quick-fresh", check_bundles_quick, ())]
 runs += [(case, check_optin_check, (case, *arguments)) for case, arguments in OPTIN_CHECK_CASES.items()]
