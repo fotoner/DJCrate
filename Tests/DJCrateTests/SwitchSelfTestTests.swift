@@ -56,7 +56,9 @@ struct SwitchSelfTestTests {
         // 파일 예약은 멈춘 시각이 들어 있는 PCM 프레임에서 시작한다.
         let firstFrameTime = floor(stoppedAt * format.sampleRate) / format.sampleRate
         #expect(resumed >= firstFrameTime)
-        #expect(audio.position >= resumed)
+        // 이어 재생했으면 시계가 흐르는 만큼 위치도 다시 흐른다
+        clock += AVAudioTime.hostTime(forSeconds: 0.25)
+        #expect(audio.position > resumed)
     }
 
     enum RecoveryCase: Sendable, Equatable {
