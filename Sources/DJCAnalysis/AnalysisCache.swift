@@ -40,6 +40,7 @@ public enum AnalysisCache {
         let target = url("chroma", key: key, file: file, ext: "bin", paths: paths)
         try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         var data = Data()
+        data.reserveCapacity(8 + chroma.frames.count * 12 * MemoryLayout<Float>.size)
         withUnsafeBytes(of: chroma.hop) { data.append(contentsOf: $0) }
         for frame in chroma.frames { frame.withUnsafeBytes { data.append(contentsOf: $0) } }
         try? data.write(to: target, options: .atomic)

@@ -408,8 +408,9 @@ public final class DeckAudio {
                 AudioDebug.log("메모리 디코딩 실패·취소 → 파일 재생 유지")
                 return
             }
-            let loudness = decoded.loudness()
-            let chroma = wantsChroma ? decoded.chroma() : nil
+            async let loudnessTask = decoded.loudness()
+            async let chromaTask: KeyAnalyzer.Chroma? = wantsChroma ? decoded.chroma() : nil
+            let (loudness, chroma) = await (loudnessTask, chromaTask)
             await self?.adopt(decoded, loudness: loudness, chroma: chroma, generation: generation, started: started)
         }
     }
@@ -766,24 +767,27 @@ public final class DeckAudio {
         try! engine.mainMixerNode.installAudioTap(onBus: 0, bufferSize: 512, format: nil, tapProvider: tap)
     }
 
-    /// 미터 탭: 버퍼마다 채널 피크·RMS를 잰다.
+    /// 미터 탭: 버퍼마다 채널 피크·RMS를 잰다(실시간 오디오 스레드 힙 할당 금지).
     nonisolated public static func meterTap(_ meter: LevelMeter) -> @Sendable (AVReadOnlyAudioPCMBuffer, AVAudioTime) -> Void {
         { @Sendable buffer, _ in
             let n = vDSP_Length(buffer.frameLength)
             guard n > 0, buffer.format.commonFormat == .pcmFormatFloat32 else { return }
             let channels = Int(buffer.format.channelCount)
-            var peaks: [Float] = [], rms: [Float] = []
-            for ch in 0..<min(channels, 2) {
-                var peak: Float = 0, level: Float = 0
-                guard case let .float(samples) = buffer.channelData(ch) else { return }
-                samples.withUnsafeBufferPointer { data in
-                    vDSP_maxmgv(data.baseAddress!, 1, &peak, n)
-                    vDSP_rmsqv(data.baseAddress!, 1, &level, n)
-                }
-                peaks.append(peak); rms.append(level)
+            guard channels > 0, case let .float(samples0) = buffer.channelData(0) else { return }
+            var peak0: Float = 0, rms0: Float = 0
+            samples0.withUnsafeBufferPointer { data in
+                vDSP_maxmgv(data.baseAddress!, 1, &peak0, n)
+                vDSP_rmsqv(data.baseAddress!, 1, &rms0, n)
             }
-            if peaks.count == 1 { peaks.append(peaks[0]); rms.append(rms[0]) }
-            meter.update(peak: (peaks[0], peaks[1]), rms: (rms[0], rms[1]), now: ProcessInfo.processInfo.systemUptime)
+            var peak1 = peak0, rms1 = rms0
+            if channels >= 2 {
+                guard case let .float(samples1) = buffer.channelData(1) else { return }
+                samples1.withUnsafeBufferPointer { data in
+                    vDSP_maxmgv(data.baseAddress!, 1, &peak1, n)
+                    vDSP_rmsqv(data.baseAddress!, 1, &rms1, n)
+                }
+            }
+            meter.update(peak: (peak0, peak1), rms: (rms0, rms1), now: ProcessInfo.processInfo.systemUptime)
         }
     }
 
@@ -793,9 +797,12 @@ public final class DeckAudio {
         final class State: @unchecked Sendable { var silent: Bool? }
         let state = State()
         return { @Sendable buffer, time in
-            guard case let .float(samples) = buffer.channelData(0) else { return }
+            let n = vDSP_Length(buffer.frameLength)
+            guard n > 0, case let .float(samples) = buffer.channelData(0) else { return }
             var peak: Float = 0
-            for i in 0..<buffer.frameLength { peak = max(peak, abs(samples[i])) }
+            samples.withUnsafeBufferPointer { data in
+                vDSP_maxmgv(data.baseAddress!, 1, &peak, n)
+            }
             let silent = peak == 0
             guard silent != state.silent else { return }
             state.silent = silent
