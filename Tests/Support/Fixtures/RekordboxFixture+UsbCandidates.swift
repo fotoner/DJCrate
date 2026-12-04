@@ -73,13 +73,15 @@ public extension RekordboxFixture {
     /// 재생 목록·폴더·스마트 목록 하나(Attribute·SmartList를 그대로 넣는다)
     func addPlaylist(id: String, name: String, parentID: String = "root", seq: Int, attribute: Int = 0, smartList: String? = nil,
                      contentIDs: [String] = []) throws {
-        try insert("djmdPlaylist", ["ID": .text(id), "Seq": .int(seq), "Name": .text(name), "Attribute": .int(attribute),
-                                    "ParentID": .text(parentID), "SmartList": smartList.map { .text($0) } ?? .null,
-                                    "UUID": .text(UUID().uuidString.lowercased()), "rb_local_deleted": .int(0)])
-        for (index, contentID) in contentIDs.enumerated() {
-            try insert("djmdSongPlaylist", ["ID": .text("\(id)-\(index)"), "PlaylistID": .text(id), "ContentID": .text(contentID),
-                                            "TrackNo": .int(index + 1), "UUID": .text(UUID().uuidString.lowercased()),
-                                            "rb_local_deleted": .int(0)])
+        try transaction { db in
+            try db.insert("djmdPlaylist", ["ID": .text(id), "Seq": .int(seq), "Name": .text(name), "Attribute": .int(attribute),
+                                           "ParentID": .text(parentID), "SmartList": smartList.map { .text($0) } ?? .null,
+                                           "UUID": .text(UUID().uuidString.lowercased()), "rb_local_deleted": .int(0)])
+            for (index, contentID) in contentIDs.enumerated() {
+                try db.insert("djmdSongPlaylist", ["ID": .text("\(id)-\(index)"), "PlaylistID": .text(id), "ContentID": .text(contentID),
+                                                   "TrackNo": .int(index + 1), "UUID": .text(UUID().uuidString.lowercased()),
+                                                   "rb_local_deleted": .int(0)])
+            }
         }
     }
 

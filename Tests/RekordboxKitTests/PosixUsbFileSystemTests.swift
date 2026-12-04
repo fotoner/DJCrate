@@ -30,11 +30,22 @@ struct PosixUsbFileSystemTests {
         }
     }
 
+    /// 주기 `period` 바이트 패턴을 반복해 지정한 크기의 데이터를 빠르게 만든다(디버그+커버리지에서 수백만 번 클로저 호출 방지).
+    private static func tiled(count: Int, period: Int) -> Data {
+        let pattern = [UInt8]((0..<period).map { UInt8($0) })
+        var data = Data(capacity: count)
+        let full = count / period
+        for _ in 0..<full { data.append(contentsOf: pattern) }
+        let rem = count % period
+        if rem > 0 { data.append(contentsOf: pattern[0..<rem]) }
+        return data
+    }
+
     @Test("데이터만 복사한다(확장 속성은 옮기지 않음)")
     func copyDataNoXattr() throws {
         try withFolder { folder in
             let source = folder.appending(path: "src.mp3")
-            let payload = Data((0..<300_000).map { UInt8($0 % 251) })
+            let payload = Self.tiled(count: 300_000, period: 251)
             try payload.write(to: source)
             let value = Data("x".utf8)
             let status = value.withUnsafeBytes { setxattr(source.path, "com.djc.test", $0.baseAddress, value.count, 0, 0) }
@@ -80,7 +91,7 @@ struct PosixUsbFileSystemTests {
     @Test func sha256Uncached() throws {
         try withFolder { folder in
             let file = folder.appending(path: "a.bin")
-            let payload = Data((0..<2_500_000).map { UInt8($0 % 13) })
+            let payload = Self.tiled(count: 2_500_000, period: 13)
             try fs.writeNew(payload, to: file)
             let expected = hex(SHA256.hash(data: payload))
             #expect(try fs.sha256(file, uncached: true) == expected)

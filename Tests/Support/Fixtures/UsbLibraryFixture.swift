@@ -139,29 +139,31 @@ public struct UsbLibraryFixture: Sendable {
 
     private func writeOneLibrary(to tree: UsbTreeFixture) throws {
         let fixture = try OneLibraryFixture()
-        for id in trackIDs {
-            var spec = OneLibraryTrackSpec(id: id)
-            spec.fileSize = Self.audio(id).count
-            spec.masterDbId = Int(masterDbIDs[id] ?? 1_000_001)
-            spec.analysisDataFilePath = analysisPath(id)
-            spec.imageID = writeArtwork ? imageID(id) : nil
-            try fixture.add(track: spec)
-        }
-        if writeArtwork {
-            for image in images {
-                try fixture.insert("image", ["image_id": .int(image), "path": .text(String(format: "/PIONEER/Artwork/00001/b%d.jpg", image))])
+        try fixture.transaction {
+            for id in trackIDs {
+                var spec = OneLibraryTrackSpec(id: id)
+                spec.fileSize = Self.audio(id).count
+                spec.masterDbId = Int(masterDbIDs[id] ?? 1_000_001)
+                spec.analysisDataFilePath = analysisPath(id)
+                spec.imageID = writeArtwork ? imageID(id) : nil
+                try fixture.add(track: spec)
             }
+            if writeArtwork {
+                for image in images {
+                    try fixture.insert("image", ["image_id": .int(image), "path": .text(String(format: "/PIONEER/Artwork/00001/b%d.jpg", image))])
+                }
+            }
+            for (index, playlist) in playlists.enumerated() where playlist.formats.contains(.oneLibrary) {
+                try fixture.add(playlist: playlist.id, name: playlist.name, parentID: playlist.parentID, attribute: playlist.isFolder ? 1 : 0,
+                                sequenceNo: playlist.sortOrder ?? index, entries: playlist.isFolder ? [] : playlist.oneLibraryEntries)
+            }
+            for tag in myTags {
+                try fixture.add(myTag: tag.id, name: tag.name, parentID: tag.parentID, sequenceNo: tag.sequenceNo, isCategory: tag.isCategory)
+            }
+            for link in myTagLinks { try fixture.link(myTag: link.tagID, content: link.trackID) }
+            try fixture.setProperty(dbVersion: oneLibraryDBVersion, numberOfContents: trackIDs.count, createdDate: "2026-01-02",
+                                    myTagMasterDBID: myTagMasterDBID)
         }
-        for (index, playlist) in playlists.enumerated() where playlist.formats.contains(.oneLibrary) {
-            try fixture.add(playlist: playlist.id, name: playlist.name, parentID: playlist.parentID, attribute: playlist.isFolder ? 1 : 0,
-                            sequenceNo: playlist.sortOrder ?? index, entries: playlist.isFolder ? [] : playlist.oneLibraryEntries)
-        }
-        for tag in myTags {
-            try fixture.add(myTag: tag.id, name: tag.name, parentID: tag.parentID, sequenceNo: tag.sequenceNo, isCategory: tag.isCategory)
-        }
-        for link in myTagLinks { try fixture.link(myTag: link.tagID, content: link.trackID) }
-        try fixture.setProperty(dbVersion: oneLibraryDBVersion, numberOfContents: trackIDs.count, createdDate: "2026-01-02",
-                                myTagMasterDBID: myTagMasterDBID)
         if oneLibraryWAL {
             // 연결이 열린 동안에는 쓴 내용이 -wal에만 있다
             tree.write(UsbLayout.oneLibrary, try Data(contentsOf: fixture.url))

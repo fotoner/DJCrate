@@ -11,9 +11,9 @@ public extension RekordboxFixture {
     static let defaultMenuNames = ["Genre", "Artist", "Album", "Track", "BPM", "Rating", "Year", "Key", "Label", "Color",
                                    "Time", "Bitrate", "Comments", "Date Added"]
 
-    /// 여러 행은 연결 하나로 넣는다(연결을 열 때마다 큰 스키마를 다시 읽는다)
+    /// 여러 행은 연결·트랜잭션 하나로 넣는다(행마다 fsync·스키마 재읽기 방지)
     func addColorDefaults() throws {
-        try session { db in
+        try transaction { db in
             for (index, name) in Self.defaultColorNames.enumerated() {
                 try db.insert("djmdColor", ["ID": .text(String(index + 1)), "ColorCode": .int(index), "SortKey": .int(index + 1),
                                             "Commnt": .text(name), "UUID": .text(UUID().uuidString.lowercased()), "rb_local_deleted": .int(0)])
@@ -23,7 +23,7 @@ public extension RekordboxFixture {
 
     /// 메뉴 항목 `defaultMenuNames`(ID = 순번 + 1, Class = 순번 + 1)
     func addMenuDefaults() throws {
-        try session { db in
+        try transaction { db in
             for (index, name) in Self.defaultMenuNames.enumerated() {
                 try db.insert("djmdMenuItems", Self.menuItem(id: String(index + 1), classValue: index + 1, name: name))
             }
