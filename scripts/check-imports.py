@@ -248,40 +248,59 @@ def _blank(part):
     return re.sub(r"[^\n]", " ", part)
 
 
+# 닫는 `*/`는 블록 주석 안에서만 찾는다. 바깥에서 잡으면 `1 */* 주석 */ 2`의 주석 시작을 놓친다.
+_CODE_TOKEN = re.compile(r'//[^\n]*|/\*|#+"""|"""|#+"|"|[()]')
+
+
 def _strip_code(text, i, keep, stop_on_paren):
-    """코드를 훑어 주석·문자열을 지운다. stop_on_paren이면 짝이 맞는 ')' 앞에서 멈추고 그 위치를 돌려준다."""
+    """코드를 훑어 주석·문자열을 지운다. 정규식 스캐너로 일반 코드 구간을 한 번에 건너뛴다."""
     out, n, depth = [], len(text), 0
-    while i < n:
-        c = text[i]
-        if stop_on_paren and c == "(":
+    pos = i
+    while pos < n:
+        match = _CODE_TOKEN.search(text, pos)
+        if not match:
+            out.append(text[pos:])
+            return "".join(out), n
+        start = match.start()
+        if start > pos:
+            out.append(text[pos:start])
+        tok = match.group(0)
+        if stop_on_paren and tok == "(":
             depth += 1
-        elif stop_on_paren and c == ")":
+            out.append("(")
+            pos = start + 1
+        elif stop_on_paren and tok == ")":
             if depth == 0:
-                return "".join(out), i
+                return "".join(out), start
             depth -= 1
-        if text.startswith("//", i):
-            j = text.find("\n", i)
-            j = n if j < 0 else j
-            out.append(" " * (j - i))
-            i = j
-        elif text.startswith("/*", i):
-            nest, j = 1, i + 2
+            out.append(")")
+            pos = start + 1
+        elif tok.startswith("//"):
+            out.append(" " * len(tok))
+            pos = match.end()
+        elif tok == "/*":
+            nest, j = 1, start + 2
             while j < n and nest:
-                if text.startswith("/*", j):
-                    nest, j = nest + 1, j + 2
-                elif text.startswith("*/", j):
-                    nest, j = nest - 1, j + 2
+                op = text.find("/*", j)
+                cl = text.find("*/", j)
+                if cl < 0:
+                    j = n
+                    break
+                if 0 <= op < cl:
+                    nest += 1
+                    j = op + 2
                 else:
-                    j += 1
-            out.append(_blank(text[i:j]))
-            i = j
-        elif c == '"' or (c == "#" and re.match(r'#+"', text[i:])):
-            part, i = _strip_string(text, i, keep)
+                    nest -= 1
+                    j = cl + 2
+            out.append(_blank(text[start:j]))
+            pos = j
+        elif tok.startswith('"') or tok.startswith("#"):
+            part, pos = _strip_string(text, start, keep)
             out.append(part)
         else:
-            out.append(c)
-            i += 1
-    return "".join(out), i
+            out.append(tok)
+            pos = match.end()
+    return "".join(out), n
 
 
 def _strip_string(text, i, keep):
@@ -343,10 +362,15 @@ def entry_listed(group, relative):
     return set()
 
 
+_WRITE_ENTRY_TYPES = tuple(sorted({entry.split(".")[0] for group in WRITE_ENTRY_GROUPS for entry in group["entries"]}))
+
+
 def write_entry_calls(relative, text, called, found):
     """쓰기 입구 호출을 모은다: called[(규칙, 파일)] = 부른 입구들, found에 목록 밖 호출 (파일, 줄, 안내).
     문자열 보간 안의 호출도 본다. 입구 타입을 별칭·.self로 넘기면 메서드별 허용을 건너뛰므로 입구 전부를 받는 곳에서만 허용한다."""
     if not relative.startswith("Sources/") or relative.startswith(WRITE_ENTRY_EXEMPT):
+        return
+    if not any(name in text for name in _WRITE_ENTRY_TYPES):
         return
     code = strip_comments_and_strings(text, keep_interpolation=True)
     for group in WRITE_ENTRY_GROUPS:

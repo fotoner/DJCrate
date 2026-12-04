@@ -51,13 +51,23 @@ func run(_ arguments: [String], quiet: Bool = false) -> Int32 {
     return process.terminationStatus
 }
 
+struct StringsDataFile {
+    let url: URL
+    let source: String
+    let json: [String: Any]
+}
+
 /// 디버그 빌드가 남긴 .stringsdata 중 지금 있는 소스 파일의 것만(지운·옮긴 파일의 옛 결과는 뺀다).
 /// 테스트 빌드(-testable-)는 따로 남아 옛 내용일 수 있어 빼고, 한 소스에 여럿이면 가장 새것을 쓴다.
-func stringsdataFiles() -> [URL] {
+/// 파싱한 JSON을 함께 돌려주어 extracted()에서 디스크 읽기·JSON 파싱을 두 번 하지 않는다.
+func stringsdataFiles() -> [StringsDataFile] {
     let intermediates = root.appending(path: ".build/out/Intermediates.noindex")
-    guard let walker = FileManager.default.enumerator(at: intermediates, includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }
+    let searchRoot = FileManager.default.fileExists(atPath: intermediates.appending(path: "DJCrate.build").path)
+        ? intermediates.appending(path: "DJCrate.build")
+        : intermediates
+    guard let walker = FileManager.default.enumerator(at: searchRoot, includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }
     let prefixes = modules.map { root.appending(path: "Sources/\($0)/").path }
-    var newest: [String: (url: URL, date: Date)] = [:]
+    var newest: [String: (item: StringsDataFile, date: Date)] = [:]
     for case let url as URL in walker
     where url.pathExtension == "stringsdata" && url.path.contains("/Debug/") && !url.path.contains("-testable-") {
         guard let data = try? Data(contentsOf: url),
@@ -66,16 +76,18 @@ func stringsdataFiles() -> [URL] {
               prefixes.contains(where: { source.hasPrefix($0) }),
               FileManager.default.fileExists(atPath: source) else { continue }
         let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-        if date > newest[source]?.date ?? .distantPast { newest[source] = (url, date) }
+        if date > newest[source]?.date ?? .distantPast {
+            newest[source] = (StringsDataFile(url: url, source: source, json: json), date)
+        }
     }
-    return newest.values.map(\.url).sorted { $0.path < $1.path }
+    return newest.values.map(\.item).sorted { $0.url.path < $1.url.path }
 }
 
-func extracted(from files: [URL]) -> [Extracted] {
+func extracted(from files: [StringsDataFile]) -> [Extracted] {
     var result: [Extracted] = []
-    for url in files {
-        let json = (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any] ?? [:]
-        let source = realPath(json["source"] as? String ?? "")
+    for item in files {
+        let json = item.json
+        let source = item.source
         for (table, entries) in json["tables"] as? [String: [[String: Any]]] ?? [:] {
             for entry in entries {
                 let location = entry["location"] as? [String: Int] ?? [:]
@@ -209,10 +221,12 @@ func translations(_ entry: [String: Any], language: String) -> [(value: String, 
     return nil
 }
 
+private let placeholderPattern = try! Regex(#"%(?:\d+\$)?[-+ #0']*\d*(?:\.\d+)?(hh|h|ll|l|q|L|z|t|j)?([@dDiuUxXoOfeEgGcCsSpaA%])"#)
+private let textlessPattern = try! Regex(#"%(?:\d+\$)?[-+ #0']*\d*(?:\.\d+)?(hh|h|ll|l|q|L|z|t|j)?[@dDiuUxXoOfeEgGcCsSpaA%]"#)
+
 /// 자리표시자 종류(순서 무관). 위치 지정(%1$@)은 종류만 본다.
 func placeholders(_ text: String) -> [String] {
-    let pattern = try! Regex(#"%(?:\d+\$)?[-+ #0']*\d*(?:\.\d+)?(hh|h|ll|l|q|L|z|t|j)?([@dDiuUxXoOfeEgGcCsSpaA%])"#)
-    return text.matches(of: pattern).compactMap { match in
+    return text.matches(of: placeholderPattern).compactMap { match in
         let length = match.output[1].substring.map(String.init) ?? ""
         let conversion = match.output[2].substring.map(String.init) ?? ""
         return conversion == "%" ? nil : length + conversion
@@ -222,8 +236,7 @@ func placeholders(_ text: String) -> [String] {
 /// 자리표시자와 빈칸만 있는 키(SF 심볼을 끼운 Text("\(letter)\(Image(…))")의 "%@%@" 등)는 번역할 것이 없다.
 /// 따옴표·쌍점이 있는 키("‘%@’")는 언어마다 부호가 달라(「%@」) 번역한다.
 func isTextless(_ key: String) -> Bool {
-    let pattern = try! Regex(#"%(?:\d+\$)?[-+ #0']*\d*(?:\.\d+)?(hh|h|ll|l|q|L|z|t|j)?[@dDiuUxXoOfeEgGcCsSpaA%]"#)
-    return key.replacing(pattern, with: "").allSatisfy(\.isWhitespace)
+    return key.replacing(textlessPattern, with: "").allSatisfy(\.isWhitespace)
 }
 
 func isSubset(_ small: [String], of large: [String]) -> Bool {
@@ -259,12 +272,16 @@ func translationProblems(_ catalog: [String: Any], name: String, languages: [Str
 }
 
 // 전체 검사와 같은 계측 설정을 써서 번역 확인 때문에 디버그 빌드를 다시 하지 않는다.
-let buildArguments = Array(CommandLine.arguments.dropFirst(2))
+// 이미 앞 단계에서 디버그 빌드를 마친 check.sh는 `--skip-build`를 넘겨 중복 빌드를 건너뛴다.
+let extraArguments = Array(CommandLine.arguments.dropFirst(2))
+let skipBuild = extraArguments.contains("--skip-build")
+let buildArguments = extraArguments.filter { $0 != "--skip-build" }
 guard buildArguments.isEmpty || buildArguments == ["--enable-code-coverage"] else {
-    fail("사용: swift scripts/i18n.swift sync|check [--enable-code-coverage] | format")
+    fail("사용: swift scripts/i18n.swift sync|check [--enable-code-coverage] [--skip-build] | format")
 }
 
 func buildDebug() {
+    if skipBuild { return }
     // djc를 먼저 빌드한다. 한 제품만 빌드하면 그 제품이 쓰지 않는 Products/Debug의 프레임워크(Sparkle)를 낡은 결과로 지운다.
     // 앱을 마지막에 빌드해야 Sparkle이 남아 뒤따르는 시험(DJCrateTests)이 열린다.
     guard run(["swift", "build", "--product", "djc"] + buildArguments, quiet: buildArguments.isEmpty) == 0 else { fail("djc 빌드가 실패했습니다. 먼저 빌드 오류를 고치세요") }
@@ -281,9 +298,10 @@ switch command {
 case "sync":
     buildDebug()
     let files = stringsdataFiles()
-    guard !files.isEmpty else { fail(".stringsdata가 없습니다. swift build(기본 빌드 시스템)로 빌드했는지 확인하세요") }
+    let urls = files.map(\.url)
+    guard !urls.isEmpty else { fail(".stringsdata가 없습니다. swift build(기본 빌드 시스템)로 빌드했는지 확인하세요") }
     let before = strings(loadCatalog(catalogURL))
-    let copy = synced(stringsdata: files)
+    let copy = synced(stringsdata: urls)
     var after = loadCatalog(copy)
     var entries = strings(after)
     let removed = entries.filter { isStale($0.value) }.map(\.key).sorted()
@@ -293,7 +311,7 @@ case "sync":
     // 빠진 문구만 빼고 다시 맞춰 xcstringstool 모양 그대로 저장한다.
     let data = try! JSONSerialization.data(withJSONObject: after, options: [.prettyPrinted, .sortedKeys])
     try! data.write(to: copy)
-    guard run(["xcrun", "xcstringstool", "sync", copy.path] + files.flatMap { ["--stringsdata", $0.path] }) == 0 else { fail("xcstringstool sync가 실패했습니다") }
+    guard run(["xcrun", "xcstringstool", "sync", copy.path] + urls.flatMap { ["--stringsdata", $0.path] }) == 0 else { fail("xcstringstool sync가 실패했습니다") }
     // 고정 서식으로 저장한다(바뀐 문구가 없으면 파일이 바이트까지 그대로여야 한다).
     try! Data(canonicalCatalogText(loadCatalog(copy)).utf8).write(to: catalogURL, options: .atomic)
     let added = Set(entries.keys).subtracting(before.keys).sorted()
@@ -309,10 +327,11 @@ case "sync":
 case "check":
     buildDebug()
     let files = stringsdataFiles()
-    guard !files.isEmpty else { fail(".stringsdata가 없습니다. swift build(기본 빌드 시스템)로 빌드했는지 확인하세요") }
+    let urls = files.map(\.url)
+    guard !urls.isEmpty else { fail(".stringsdata가 없습니다. swift build(기본 빌드 시스템)로 빌드했는지 확인하세요") }
     var problems = misplaced(extracted(from: files))
     let committed = loadCatalog(catalogURL)
-    let current = strings(loadCatalog(synced(stringsdata: files)))
+    let current = strings(loadCatalog(synced(stringsdata: urls)))
     let added = current.filter { strings(committed)[$0.key] == nil }.map(\.key).sorted()
     let stale = current.filter { isStale($0.value) }.map(\.key).sorted()
     problems += added.map { "카탈로그에 없는 문구(swift scripts/i18n.swift sync): \($0)" }
