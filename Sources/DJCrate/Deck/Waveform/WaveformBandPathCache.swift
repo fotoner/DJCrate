@@ -47,42 +47,60 @@ final class WaveformBandPathCache {
         return paths
     }
 
+    /// 3밴드 파형의 PeakTree만 꺼낸다(확대 파형 스크롤에서 매 프레임 수만 샘플 스캔을 피한다).
+    func peakTrees(for waveform: Waveform) -> [PeakTree] {
+        let nextSource = Source(waveform)
+        if source != nextSource {
+            entries.removeAll(keepingCapacity: true)
+            source = nextSource
+            retainedWaveform = waveform
+            PerfProbe.count("WaveformBandPeaks.build")
+            peaks = [waveform.low, waveform.mid, waveform.high].map(PeakTree.init)
+        }
+        return peaks
+    }
+
     nonisolated static func makePaths(waveform: Waveform, from start: Double, to end: Double, in rect: CGRect,
                                      scales: (Double, Double, Double) = (1, 0.78, 0.5)) -> [Path] {
         makePaths(waveform: waveform, from: start, to: end, in: rect, scales: scales,
                   peaks: [waveform.low, waveform.mid, waveform.high].map(PeakTree.init))
     }
 
-    private nonisolated static func makePaths(waveform: Waveform, from start: Double, to end: Double, in rect: CGRect,
-                                             scales: (Double, Double, Double) = (1, 0.78, 0.5), peaks: [PeakTree]) -> [Path] {
+    nonisolated static func makePaths(waveform: Waveform, from start: Double, to end: Double, in rect: CGRect,
+                                      scales: (Double, Double, Double) = (1, 0.78, 0.5), peaks: [PeakTree]) -> [Path] {
         let columns = max(1, Int(rect.width))
         let span = end - start
         guard span > 0, waveform.count > 0 else { return [] }
         let binDuration = span / Double(columns)
         let firstBin = Int((start / binDuration).rounded(.down))
         let cy = rect.midY, half = rect.height / 2
+        let count = columns + 2
+        var xs = [CGFloat](repeating: 0, count: count)
+        var amps = [CGFloat](repeating: 0, count: count)
+        let scaleX = rect.width / CGFloat(span)
+        for k in 0..<count {
+            let t0 = Double(firstBin + k) * binDuration
+            xs[k] = rect.minX + CGFloat(t0 - start) * scaleX
+        }
         return zip(peaks, [scales.0, scales.1, scales.2]).map { band, scale in
-            var top: [CGPoint] = [], bottom: [CGPoint] = []
-            top.reserveCapacity(columns + 2); bottom.reserveCapacity(columns + 2)
-            for k in 0...(columns + 1) {
+            let factor = CGFloat(half * scale / 255)
+            for k in 0..<count {
                 let t0 = Double(firstBin + k) * binDuration
                 let a = Int((t0 * waveform.rate).rounded(.down))
                 let b = max(a + 1, Int(((t0 + binDuration) * waveform.rate).rounded(.down)))
-                let peak = band.maximum(from: a, to: b)
-                let amplitude = Double(peak) / 255 * half * scale
-                let x = rect.minX + CGFloat((t0 - start) / span) * rect.width
-                top.append(CGPoint(x: x, y: cy - amplitude))
-                bottom.append(CGPoint(x: x, y: cy + amplitude))
+                amps[k] = CGFloat(band.maximum(from: a, to: b)) * factor
             }
             var path = Path()
-            path.addLines(top + bottom.reversed())
+            path.move(to: CGPoint(x: xs[0], y: cy - amps[0]))
+            for k in 1..<count { path.addLine(to: CGPoint(x: xs[k], y: cy - amps[k])) }
+            for k in stride(from: count - 1, through: 0, by: -1) { path.addLine(to: CGPoint(x: xs[k], y: cy + amps[k])) }
             path.closeSubpath()
             return path
         }
     }
 
     /// 폭마다 전체 표본을 다시 훑지 않고, 정확한 구간 최댓값을 원본의 두 배 공간에서 찾는다.
-    private struct PeakTree {
+    struct PeakTree: Sendable {
         let count: Int
         private var maxima: [UInt8]
 

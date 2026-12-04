@@ -146,10 +146,10 @@ struct SidebarXMLExportRow: View {
 /// 구역과 줄은 저장소 대신 재생 기록 조각(`HistoryStore`)만 받는다(줄이 읽는 값을 부모로 올리지 않게 값 대신 좁은 조각을 넘긴다).
 struct SidebarHistorySection: View {
     let history: HistoryStore
-    @AppStorage(SettingKeys.sidebarHistoriesExpanded.name, store: ViewPreferences.store) private var isExpanded = SettingKeys.sidebarHistoriesExpanded.defaultValue
+    @State private var historiesExpanded = ObservedSetting(SettingKeys.sidebarHistoriesExpanded)
 
     var body: some View {
-        Section(isExpanded: $isExpanded) {
+        Section(isExpanded: Binding(get: { historiesExpanded.value }, set: { historiesExpanded.value = $0 })) {
             let tree = history.historyTree
             if tree.isEmpty {
                 Text(.ui("재생 기록이 없습니다")).foregroundStyle(.secondary)
@@ -247,12 +247,12 @@ struct SidebarHistoryRow: View {
 /// 현황·스냅샷 구역(설정의 '현황·스냅샷 보이기'). 켜짐·펼침 설정은 여기서 읽는다.
 struct SidebarStatusSections: View {
     let store: LibraryStore
-    @AppStorage(SettingKeys.sidebarSummaryExpanded.name, store: ViewPreferences.store) private var summaryExpanded = SettingKeys.sidebarSummaryExpanded.defaultValue
-    @AppStorage(SettingKeys.sidebarShowsStatus.name, store: ViewPreferences.store) private var showsStatus = SettingKeys.sidebarShowsStatus.defaultValue
+    @State private var summaryExpanded = ObservedSetting(SettingKeys.sidebarSummaryExpanded)
+    @State private var showsStatus = ObservedSetting(SettingKeys.sidebarShowsStatus)
 
     var body: some View {
-        if showsStatus, let report = store.report {
-            Section(isExpanded: $summaryExpanded) {
+        if showsStatus.value, let report = store.report {
+            Section(isExpanded: Binding(get: { summaryExpanded.value }, set: { summaryExpanded.value = $0 })) {
                 LabeledContent(.ui("실제 컬렉션"), value: report.liveTracks.formatted())
                 LabeledContent(.ui("삭제 행(제외)"), value: report.deletedRows.formatted())
                 if store.commentRuleEnabled {
@@ -264,7 +264,7 @@ struct SidebarStatusSections: View {
             }
             .font(.callout)
         }
-        if showsStatus, let url = store.snapshotURL {
+        if showsStatus.value, let url = store.snapshotURL {
             Section {
                 Text(url.lastPathComponent)
                     .font(.caption.monospaced())

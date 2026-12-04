@@ -194,7 +194,7 @@ final class TagEditStore {
     private func show(_ drafts: [String: TagDraft]) {
         let previous = library.tagDrafts
         library.tagDrafts = TagEditRules.applying(drafts, to: library.tagDrafts)
-        for uuid in drafts.keys { library.updateEdited(uuid) }
+        library.updateEdited(contentsOf: drafts.keys)
         let changed = Array(drafts.values)
         library.rememberTagSaves(changed)
         edit.save(changed)

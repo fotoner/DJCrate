@@ -6,21 +6,36 @@ import SwiftUI
 /// 픽셀 열의 샘플 구간을 곡의 절대 시간(빈 = span/열 수)에 고정한다. 창이 움직여도 빈 경계가
 /// 바뀌지 않아 스크롤 중 반짝임(에일리어싱)이 생기지 않는다.
 func drawBands(_ context: GraphicsContext, waveform: Waveform, from start: Double, to end: Double,
-                       in rect: CGRect, scales: (Double, Double, Double) = (1, 0.78, 0.5)) {
+                       in rect: CGRect, scales: (Double, Double, Double) = (1, 0.78, 0.5),
+                       peaks: [WaveformBandPathCache.PeakTree]? = nil) {
     let columns = max(1, Int(rect.width))
     let span = end - start
     guard span > 0, waveform.count > 0 else { return }
-    let binDuration = span / Double(columns)
-    let firstBin = Int((start / binDuration).rounded(.down))
-    let cy = rect.midY, half = rect.height / 2
     // 가장자리 빈이 창 밖으로 반 칸 나가므로 가로만 잘라낸다.
     var context = context
     context.clip(to: Path(rect.insetBy(dx: 0, dy: -rect.height)))
+    if let peaks {
+        let paths = WaveformBandPathCache.makePaths(waveform: waveform, from: start, to: end, in: rect, scales: scales, peaks: peaks)
+        for (path, color) in zip(paths, [Palette.low, Palette.mid, Palette.high]) {
+            context.fill(path, with: .color(color))
+        }
+        return
+    }
+    let binDuration = span / Double(columns)
+    let firstBin = Int((start / binDuration).rounded(.down))
+    let cy = rect.midY, half = rect.height / 2
+    let count = columns + 2
+    var xs = [CGFloat](repeating: 0, count: count)
+    var amps = [CGFloat](repeating: 0, count: count)
+    let scaleX = rect.width / CGFloat(span)
+    for k in 0..<count {
+        let t0 = Double(firstBin + k) * binDuration
+        xs[k] = rect.minX + CGFloat(t0 - start) * scaleX
+    }
     for (band, scale, color) in [(waveform.low, scales.0, Palette.low), (waveform.mid, scales.1, Palette.mid),
                                  (waveform.high, scales.2, Palette.high)] {
-        var top: [CGPoint] = [], bottom: [CGPoint] = []
-        top.reserveCapacity(columns + 2); bottom.reserveCapacity(columns + 2)
-        for k in 0...(columns + 1) {
+        let factor = CGFloat(half * scale / 255)
+        for k in 0..<count {
             let t0 = Double(firstBin + k) * binDuration
             let a = Int((t0 * waveform.rate).rounded(.down))
             let b = max(a + 1, Int(((t0 + binDuration) * waveform.rate).rounded(.down)))
@@ -28,13 +43,12 @@ func drawBands(_ context: GraphicsContext, waveform: Waveform, from start: Doubl
             if a < band.count, b > 0 {
                 for i in max(0, a)..<min(band.count, b) where band[i] > peak { peak = band[i] }
             }
-            let amplitude = Double(peak) / 255 * half * scale
-            let x = rect.minX + CGFloat((t0 - start) / span) * rect.width
-            top.append(CGPoint(x: x, y: cy - amplitude))
-            bottom.append(CGPoint(x: x, y: cy + amplitude))
+            amps[k] = CGFloat(peak) * factor
         }
         var path = Path()
-        path.addLines(top + bottom.reversed())
+        path.move(to: CGPoint(x: xs[0], y: cy - amps[0]))
+        for k in 1..<count { path.addLine(to: CGPoint(x: xs[k], y: cy - amps[k])) }
+        for k in stride(from: count - 1, through: 0, by: -1) { path.addLine(to: CGPoint(x: xs[k], y: cy + amps[k])) }
         path.closeSubpath()
         context.fill(path, with: .color(color))
     }

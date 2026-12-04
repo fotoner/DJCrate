@@ -48,6 +48,13 @@ final class SheetCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelega
     func update(rows: [TrackRow], revision: Int) {
         defer { table?.updateFillDownCommand() }
         applySortIndicator()
+        if rows == self.rows {
+            if revision != self.revision {
+                self.revision = revision
+                reloadVisible()
+            }
+            return
+        }
         let ids = rows.map(\.id)
         if ids != rowIDs {
             // 줄이 바뀌면(필터·정렬·검색) 편집 중인 셀을 먼저 취소한다. 편집 위치가 인덱스라
@@ -208,15 +215,52 @@ final class SheetCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelega
     func select(_ position: CellPosition, extend: Bool) {
         defer { table?.updateFillDownCommand() }
         guard !rows.isEmpty else { return }
+        let oldRect = selectionRect
+        let oldCursor = cursor
         let clamped = clamped(CellPosition(row: min(max(position.row, 0), rows.count - 1), column: position.column))
         cursor = clamped
         if !extend { anchor = clamped }
         table?.scrollRowToVisible(clamped.row)
         table?.scrollColumnToVisible(clamped.column)
-        reloadVisible()
+        updateSelectionVisuals(previousRect: oldRect, previousCursor: oldCursor)
         // 커서 줄을 고른 곡으로 둔다(태그 편집 창 등이 따라온다). 덱은 불러오기 명령으로만 바꾼다.
         store.selection = [rows[clamped.row].id]
         syncAccessibilitySelection()
+    }
+
+    /// 커서·선택이 바뀐 가시 칸만 제자리에서 색·테두리를 갱신한다(매 이동마다 500개 셀을 파괴·재생성하는 reloadVisible 대체).
+    private func updateSelectionVisuals(previousRect: (rows: ClosedRange<Int>, columns: ClosedRange<Int>), previousCursor: CellPosition) {
+        guard let table else { return }
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.length > 0 else { return }
+        let visRange = visible.location..<(visible.location + visible.length)
+        let newRect = selectionRect
+        let cols = columnCount
+        func refresh(rows rowRange: ClosedRange<Int>, columns colRange: ClosedRange<Int>) {
+            let rLo = max(visRange.lowerBound, rowRange.lowerBound)
+            let rHi = min(visRange.upperBound - 1, rowRange.upperBound)
+            guard rLo <= rHi else { return }
+            let cLo = max(0, colRange.lowerBound)
+            let cHi = min(cols - 1, colRange.upperBound)
+            guard cLo <= cHi else { return }
+            for r in rLo...rHi {
+                for c in cLo...cHi {
+                    guard let cell = table.view(atColumn: c, row: r, makeIfNecessary: false) as? SheetCell else { continue }
+                    let pos = CellPosition(row: r, column: c)
+                    cell.setSelection(selected: isSelected(pos), active: pos == cursor)
+                }
+            }
+        }
+        refresh(rows: previousRect.rows, columns: previousRect.columns)
+        refresh(rows: newRect.rows, columns: newRect.columns)
+        if visRange.contains(previousCursor.row), (0..<cols).contains(previousCursor.column),
+           let cell = table.view(atColumn: previousCursor.column, row: previousCursor.row, makeIfNecessary: false) as? SheetCell {
+            cell.setSelection(selected: isSelected(previousCursor), active: previousCursor == cursor)
+        }
+        if visRange.contains(cursor.row), (0..<cols).contains(cursor.column),
+           let cell = table.view(atColumn: cursor.column, row: cursor.row, makeIfNecessary: false) as? SheetCell {
+            cell.setSelection(selected: isSelected(cursor), active: true)
+        }
     }
 
     // MARK: - 덱에 불러오기(#93)
