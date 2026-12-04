@@ -346,9 +346,14 @@ public enum PdbReader {
             let ids = Set(playlists.map(\.id))
             if readable, ids.count == playlists.count, historyEntries.allSatisfy({ ids.contains($0.playlistID) }) {
                 record(strings)
+                var byHistory: [Int: [(index: Int, offset: Int, trackID: Int)]] = [:]
+                byHistory.reserveCapacity(playlists.count)
+                for (offset, entry) in historyEntries.enumerated() {
+                    byHistory[entry.playlistID, default: []].append((entry.index, offset, entry.trackID))
+                }
                 library.histories = playlists.map { playlist in
-                    let items = historyEntries.enumerated().filter { $0.element.playlistID == playlist.id }
-                        .sorted { ($0.element.index, $0.offset) < ($1.element.index, $1.offset) }.map(\.element.trackID)
+                    let items = (byHistory[playlist.id] ?? [])
+                        .sorted { ($0.index, $0.offset) < ($1.index, $1.offset) }.map(\.trackID)
                     return UsbHistory(format: .deviceLibrary, id: playlist.id, name: playlist.name, entries: items)
                 }
                 return []
@@ -371,9 +376,14 @@ public enum PdbReader {
         /// 모은 행으로 모델을 마무리한다(목록 항목·property)
         func finish() -> UsbLibrary {
             var library = library
+            var byPlaylist: [Int: [(index: Int, offset: Int, trackID: Int)]] = [:]
+            byPlaylist.reserveCapacity(nodes.count)
+            for (offset, entry) in entries.enumerated() {
+                byPlaylist[entry.playlistID, default: []].append((entry.index, offset, entry.trackID))
+            }
             library.playlists = nodes.map { node in
-                let items = entries.enumerated().filter { $0.element.playlistID == node.id }
-                    .sorted { ($0.element.index, $0.offset) < ($1.element.index, $1.offset) }.map(\.element.trackID)
+                let items = (byPlaylist[node.id] ?? [])
+                    .sorted { ($0.index, $0.offset) < ($1.index, $1.offset) }.map(\.trackID)
                 return UsbPlaylist(id: node.id, name: node.name, parentID: node.parentID, attribute: node.isFolder ? 1 : 0, imageID: nil,
                                    presentIn: [.deviceLibrary], sortOrder: [.deviceLibrary: node.sortOrder], entries: [.deviceLibrary: items])
             }

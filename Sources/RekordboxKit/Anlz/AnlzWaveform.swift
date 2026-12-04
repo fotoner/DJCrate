@@ -317,7 +317,14 @@ public struct RekordboxWaveforms: Sendable, Equatable {
     public var pwavTag: Data { Self.preview("PWAV", pwav) }
     public var pwv2Tag: Data { Self.preview("PWV2", pwv2) }
     public var pwv3Tag: Data { Self.detail("PWV3", entryBytes: 1, unknown: 0x0096_0000, pwv3) }
-    public var pwv5Tag: Data { Self.detail("PWV5", entryBytes: 2, unknown: 0x0096_0305, pwv5.flatMap(Self.be16)) }
+    public var pwv5Tag: Data {
+        var bytes = [UInt8](repeating: 0, count: pwv5.count * 2)
+        for (i, v) in pwv5.enumerated() {
+            bytes[i * 2] = UInt8(v >> 8)
+            bytes[i * 2 + 1] = UInt8(v & 0xFF)
+        }
+        return Self.detail("PWV5", entryBytes: 2, unknown: 0x0096_0305, bytes)
+    }
     public var pwv4Tag: Data { Self.detail("PWV4", entryBytes: 6, unknown: 0, pwv4) }
     public var pwv7Tag: Data { Self.detail("PWV7", entryBytes: 3, unknown: 0x0096_0000, pwv7) }
     public var pwv6Tag: Data { Self.section("PWV6", headerLength: 0x14, Self.be32(3) + Self.be32(UInt32(pwv6.count / 3)) + pwv6) }

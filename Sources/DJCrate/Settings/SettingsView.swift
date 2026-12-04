@@ -86,13 +86,13 @@ enum SettingsWindow {
 struct GeneralSettingsView: View {
     @Bindable var deck: DeckModel
     @Bindable var store: LibraryStore
-    @AppStorage(SettingKeys.textScale.name, store: ViewPreferences.store) private var textScale = SettingKeys.textScale.defaultValue
-    @AppStorage(SettingKeys.sidebarShowsStatus.name, store: ViewPreferences.store) private var sidebarShowsStatus = SettingKeys.sidebarShowsStatus.defaultValue
+    @State private var textScale = ObservedSetting(SettingKeys.textScale)
+    @State private var sidebarShowsStatus = ObservedSetting(SettingKeys.sidebarShowsStatus)
 
     var body: some View {
         Form {
             Section {
-                Picker(.ui("글자 크기"), selection: Binding(get: { SettingKeys.textScale.value(from: textScale) }, set: { textScale = $0 })) {
+                Picker(.ui("글자 크기"), selection: Binding(get: { SettingKeys.textScale.value(from: textScale.value) }, set: { textScale.value = $0 })) {
                     ForEach(TextScale.steps, id: \.self) { scale in
                         Text(scale == 1 ? String(ui: "기본(100%)") : "\(Int((scale * 100).rounded()))%").tag(scale)
                     }
@@ -101,7 +101,7 @@ struct GeneralSettingsView: View {
                 Text(.ui("화면"))
             }
             Section {
-                Toggle(.ui("현황 보이기"), isOn: $sidebarShowsStatus)
+                Toggle(.ui("현황 보이기"), isOn: Binding(get: { sidebarShowsStatus.value }, set: { sidebarShowsStatus.value = $0 }))
             } header: {
                 Text(.ui("사이드바"))
             }

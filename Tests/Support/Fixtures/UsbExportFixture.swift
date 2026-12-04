@@ -25,38 +25,49 @@ public final class UsbExportFixture {
                          pssiMood: Int? = 2, pvdi: Bool = true, analysisModified: Date? = nil) throws -> TrackSpec {
         var track = TrackSpec(id: id)
         track.title = "합성 곡 \(id)"
-        if let artist {
-            if try !exists("djmdArtist", artist.id) { try local.addArtist(id: artist.id, name: artist.name) }
-            track.artistID = artist.id
-        }
-        if let album {
-            if try !exists("djmdAlbum", album.id) { try local.addAlbum(id: album.id, name: album.name) }
-            track.albumID = album.id
-        }
         let name = fileName ?? "track\(id).mp3"
         let audio = local.audio.appending(path: "\(id)-\(UUID().uuidString.prefix(8))").appending(path: name)
         try FileManager.default.createDirectory(at: audio.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = audioData ?? Data((0..<bytes).map { UInt8(truncatingIfNeeded: $0 &* 13 &+ (Int(id) ?? 1)) })
+        let data: Data
+        if let audioData {
+            data = audioData
+        } else {
+            let seed = Int(id) ?? 1
+            var raw = [UInt8](repeating: 0, count: bytes)
+            for i in 0..<bytes { raw[i] = UInt8(truncatingIfNeeded: i &* 13 &+ seed) }
+            data = Data(raw)
+        }
         try data.write(to: audio)
-        track.folderPath = audio.path
-        try local.add(track)
-        try local.setIdentity(track: track, masterSongID: "8\(id)", masterDBID: Self.dbid, fileNameL: name)
-        try local.setFileSize(track: track, Int64(data.count))
         let analysis = "/PIONEER/USBANLZ/l\(id)/m\(id)/ANLZ0000.DAT"
-        try local.setAnalysisPath(track: track, analysis)
+        let imagePath = artwork ? "/PIONEER/Artwork/\(id)/artwork.jpg" : nil
+        track.folderPath = audio.path
+        track.analysisDataPath = analysis
+        track.imagePath = imagePath
+        if let artist { track.artistID = artist.id }
+        if let album { track.albumID = album.id }
+        // 곡 하나의 모든 DB 쓰기를 연결·트랜잭션 1번으로 묶어 9회 열기·7회 fsync를 없앤다.
+        try local.transaction { db in
+            if let artist, try db.rows("SELECT 1 FROM djmdArtist WHERE ID = ?", [.text(artist.id)]).isEmpty {
+                try db.insert("djmdArtist", ["ID": .text(artist.id), "Name": .text(artist.name), "rb_local_deleted": .int(0)])
+            }
+            if let album, try db.rows("SELECT 1 FROM djmdAlbum WHERE ID = ?", [.text(album.id)]).isEmpty {
+                try db.insert("djmdAlbum", ["ID": .text(album.id), "Name": .text(album.name), "AlbumArtistID": .null,
+                                            "Compilation": .int(0), "rb_local_deleted": .int(0)])
+            }
+            try db.add(track)
+            try db.execute("UPDATE djmdContent SET MasterSongID = ?, MasterDBID = ?, FileNameL = ?, FileSize = ? WHERE ID = ?",
+                           [.text("8\(id)"), .text(Self.dbid), .text(name), .int(data.count), .text(track.id)])
+        }
         try local.writeLocalAnalysis(analysisPath: analysis, dat: AnlzBuilder.localDAT(path: "?/" + name),
                                      ext: AnlzBuilder.localEXT(path: "?/" + name, pssiMood: pssiMood),
                                      twoEx: AnlzBuilder.local2EX(path: "?/" + name, pvdi: pvdi), modified: analysisModified)
-        if artwork {
-            try local.writeArtwork(track: track, imagePath: "/PIONEER/Artwork/\(id)/artwork.jpg",
-                                   small: Data([0xFF, 0xD8, 0x01, UInt8(truncatingIfNeeded: Int(id) ?? 0), 0xFF, 0xD9]),
-                                   medium: Data([0xFF, 0xD8, 0x02, UInt8(truncatingIfNeeded: Int(id) ?? 0), 0x00, 0xFF, 0xD9]))
+        if let imagePath {
+            let folder = local.shareRoot.appending(path: String(imagePath.drop(while: { $0 == "/" }))).deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data([0xFF, 0xD8, 0x01, UInt8(truncatingIfNeeded: Int(id) ?? 0), 0xFF, 0xD9]).write(to: folder.appending(path: "artwork_s.jpg"))
+            try Data([0xFF, 0xD8, 0x02, UInt8(truncatingIfNeeded: Int(id) ?? 0), 0x00, 0xFF, 0xD9]).write(to: folder.appending(path: "artwork_m.jpg"))
         }
         return track
-    }
-
-    private func exists(_ table: String, _ id: String) throws -> Bool {
-        try !local.rows("SELECT 1 FROM \(table) WHERE ID = ?", [.text(id)]).isEmpty
     }
 
     /// 로컬 사본을 읽기 전용으로 연다

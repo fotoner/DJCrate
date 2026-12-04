@@ -65,4 +65,26 @@ struct GridEstimatorTests {
     @Test func 박이_너무_적으면_추정하지_않는다() {
         #expect(GridEstimator.estimate(beats: [0.5, 1.0, 1.5], bars: [], duration: 10) == nil)
     }
+
+    /// 2026-12-04 성능 변경 리뷰: 위상을 나머지 대신 역수 곱으로 구하자 칸 경계의 어택이 옆 칸에 들어가 고른 BPM이 바뀌었다.
+    /// 어택이 모두 0일 때 첫 후보를 고르는 것도 그 변경에서 빠졌다. 두 경우 모두 이전 값을 지킨다.
+    @Test func 템포_다듬기는_이전과_같은_후보를_고른다() {
+        let fit = GridEstimator.Fit(intercept: 0, period: 60.0 / 125,
+                                    points: (0..<50).map { .init(index: $0, time: Double($0) * 60 / 125) })
+        var values = [Float](repeating: 0, count: 24_000)
+        for index in [1_000, 1_478, 1_956] { values[index] = 1 }
+        let peaks = GridEstimator.refineTempo(fit, onset: OnsetEnvelope(rate: 1000, values: values))
+        #expect(abs(60 / peaks.period - 124.88) < 0.001)
+        let silent = GridEstimator.refineTempo(fit, onset: OnsetEnvelope(rate: 1000, values: [Float](repeating: 0, count: 24_000)))
+        #expect(abs(60 / silent.period - 124.00) < 0.001)
+    }
+
+    /// 1 BPM 미만 후보(0.5 BPM·1,000Hz면 60,000칸)도 히스토그램 범위 안에서 접는다.
+    @Test func 템포_다듬기는_1BPM_미만_후보도_범위_안에서_센다() {
+        let fit = GridEstimator.Fit(intercept: 0, period: 120, points: (0..<3).map { .init(index: $0, time: Double($0) * 120) })
+        var values = [Float](repeating: 0, count: 24_000)
+        values[1_000] = 1
+        let refined = GridEstimator.refineTempo(fit, onset: OnsetEnvelope(rate: 1000, values: values))
+        #expect(abs(refined.period - 120) < 1e-9)
+    }
 }

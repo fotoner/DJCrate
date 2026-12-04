@@ -580,9 +580,21 @@ final class LibraryStore {
         _ = pendingRevision
         if let pendingCache { return pendingCache }
         pendingRebuildCount += 1
-        let uuids = cueDraftUUIDs.union(gridDraftUUIDs).union(gainDraftUUIDs).union(tagDrafts.keys)
-            .union(artworkDrafts.keys).union(mergeDrafts.flatMap { $0.members.map(\.trackUUID) })
-        let snapshot = PendingSnapshot(uuids: uuids, libraryCount: uuids.filter { rowsByUUID[$0].map { !$0.isStaged } ?? false }.count)
+        var uuids = Set<String>()
+        uuids.reserveCapacity(cueDraftUUIDs.count + gridDraftUUIDs.count + gainDraftUUIDs.count + tagDrafts.count + artworkDrafts.count)
+        uuids.formUnion(cueDraftUUIDs)
+        uuids.formUnion(gridDraftUUIDs)
+        uuids.formUnion(gainDraftUUIDs)
+        uuids.formUnion(tagDrafts.keys)
+        uuids.formUnion(artworkDrafts.keys)
+        for merge in mergeDrafts {
+            for member in merge.members { uuids.insert(member.trackUUID) }
+        }
+        var libraryCount = 0
+        for uuid in uuids {
+            if let row = rowsByUUID[uuid], !row.isStaged { libraryCount += 1 }
+        }
+        let snapshot = PendingSnapshot(uuids: uuids, libraryCount: libraryCount)
         pendingCache = snapshot
         return snapshot
     }
@@ -734,12 +746,66 @@ final class LibraryStore {
 
     // 목록 줄(`LibraryStore+List`)
 
-    /// 숨기기까지 적용한 줄을 정렬해 둔다(검색 전 순서)
+    /// 숨기기까지 적용한 줄을 정렬해 둔다(검색 전 순서).
+    /// 큰 `TrackRow` 구조체 자체를 스왑·반복 프로퍼티 계산하지 않고, 인덱스+키 투영으로 정렬해 목록 전환·정렬 비용을 크게 줄인다.
     func applyListBase(_ visible: TrackListProjection.Visible) {
         if streamingHiddenInView != visible.hiddenCount { streamingHiddenInView = visible.hiddenCount }
         hiddenStreamingRowIDs = visible.hiddenIDs
         hiddenStreamingRows = visible.hiddenRows
-        sortedBase = sortOrder.isEmpty ? visible.rows : visible.rows.sorted(using: sortOrder)
+        sortedBase = Self.sortRows(visible.rows, using: sortOrder)
+    }
+
+    private static func sortRows(_ rows: [TrackRow], using sortOrder: [KeyPathComparator<TrackRow>]) -> [TrackRow] {
+        guard !sortOrder.isEmpty, rows.count > 1 else { return rows }
+        // 단일 정렬(앱의 모든 열 클릭·기본 정렬)은 키를 한 번만 뽑아 (키, 인덱스)를 정렬한 뒤 행을 한 번 재배치한다.
+        if sortOrder.count == 1, let first = sortOrder.first {
+            let asc = first.order == .forward
+            func permute<K: Comparable>(_ key: (TrackRow) -> K) -> [TrackRow] {
+                var pairs = rows.enumerated().map { (idx: $0.offset, key: key($0.element)) }
+                pairs.sort { a, b in
+                    if a.key == b.key { return a.idx < b.idx }
+                    return asc ? (a.key < b.key) : (a.key > b.key)
+                }
+                return pairs.map { rows[$0.idx] }
+            }
+            func permuteLocalized(_ key: (TrackRow) -> String) -> [TrackRow] {
+                var pairs = rows.enumerated().map { (idx: $0.offset, key: key($0.element)) }
+                pairs.sort { a, b in
+                    let cmp = a.key.localizedStandardCompare(b.key)
+                    if cmp == .orderedSame { return a.idx < b.idx }
+                    return asc ? (cmp == .orderedAscending) : (cmp == .orderedDescending)
+                }
+                return pairs.map { rows[$0.idx] }
+            }
+            switch first.keyPath {
+            // ISO 날짜(YYYY-MM-DD)는 UTF-8 사전순이 ICU localizedStandardCompare와 같다.
+            case \TrackRow.importedOn: return permute(\.importedOn)
+            // 형식 이름에는 지역화한 글(스트림)이 섞여 지역 정렬을 따른다
+            case \TrackRow.formatName: return permuteLocalized(\.formatName)
+            case \TrackRow.bpmValue: return permute(\.bpmValue)
+            case \TrackRow.releaseYear: return permute(\.releaseYear)
+            case \TrackRow.trackNumber: return permute(\.trackNumber)
+            case \TrackRow.ratingValue: return permute(\.ratingValue)
+            case \TrackRow.colorSortKey: return permute(\.colorSortKey)
+            case \TrackRow.lengthSeconds: return permute(\.lengthSeconds)
+            case \TrackRow.tempoChangeCount: return permute(\.tempoChangeCount)
+            case \TrackRow.playCount: return permute(\.playCount)
+            case \TrackRow.hotCueCount: return permute(\.hotCueCount)
+            case \TrackRow.memoryCueCount: return permute(\.memoryCueCount)
+            case \TrackRow.title: return permuteLocalized(\.title)
+            case \TrackRow.artist: return permuteLocalized(\.artist)
+            case \TrackRow.genre: return permuteLocalized(\.genre)
+            case \TrackRow.album: return permuteLocalized(\.album)
+            case \TrackRow.albumArtist: return permuteLocalized(\.albumArtist)
+            case \TrackRow.composer: return permuteLocalized(\.composer)
+            case \TrackRow.comment: return permuteLocalized(\.comment)
+            case \TrackRow.commentClassName: return permuteLocalized(\.commentClassName)
+            case \TrackRow.keyName: return permuteLocalized(\.keyName)
+            case \TrackRow.usbSyncText: return permuteLocalized(\.usbSyncText)
+            default: break
+            }
+        }
+        return rows.sorted(using: sortOrder)
     }
 
     /// 목록이 검색·필터 때문에 비었으면 숨긴 스트리밍 줄 가운데 같은 검색·필터에 맞는 줄을 센다(#348).
@@ -862,5 +928,21 @@ final class LibraryStore {
         // 바뀔 때만 건드려서 표의 ✎ 칸이 불필요하게 다시 그려지지 않게 한다.
         if edited, !editedUUIDs.contains(uuid) { editedUUIDs.insert(uuid) }
         if !edited, editedUUIDs.contains(uuid) { editedUUIDs.remove(uuid) }
+    }
+
+    /// 여러 곡의 초안 표시를 한 번에 갱신한다(600곡 일괄 편집에서 `@Observable` 알림을 1번으로 합친다).
+    func updateEdited<S: Sequence>(contentsOf uuids: S) where S.Element == String {
+        var next = editedUUIDs
+        var changed = false
+        for uuid in uuids {
+            let edited = cueDraftUUIDs.contains(uuid) || gridDraftUUIDs.contains(uuid) || gainDraftUUIDs.contains(uuid)
+                || tagDrafts[uuid] != nil || artworkDrafts[uuid] != nil
+            if edited {
+                if next.insert(uuid).inserted { changed = true }
+            } else {
+                if next.remove(uuid) != nil { changed = true }
+            }
+        }
+        if changed { editedUUIDs = next }
     }
 }

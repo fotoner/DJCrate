@@ -79,24 +79,26 @@ public enum GridEstimator {
     }
 
     /// 최소제곱 직선. 30ms 넘게 벗어난 박을 빼고 두 번 더 맞춘다.
-    static func robustFit(_ points: [Point]) -> Fit? {
-        var used = points
+    static func robustFit<C: Collection>(_ points: C) -> Fit? where C.Element == Point {
+        let all = Array(points)
+        var used = all
         var fit: Fit?
         for _ in 0..<3 {
             guard used.count >= 8, let line = leastSquares(used) else { break }
-            fit = Fit(intercept: line.a, period: line.b, points: points)
-            let kept = points.filter { abs($0.time - (line.a + line.b * Double($0.index))) <= 0.030 }
+            fit = Fit(intercept: line.a, period: line.b, points: all)
+            let kept = all.filter { abs($0.time - (line.a + line.b * Double($0.index))) <= 0.030 }
             if kept.count == used.count { break }
             used = kept
         }
         return fit
     }
 
-    static func leastSquares(_ points: [Point]) -> (a: Double, b: Double)? {
+    static func leastSquares<C: Collection>(_ points: C) -> (a: Double, b: Double)? where C.Element == Point {
         let n = Double(points.count)
         guard n >= 2 else { return nil }
-        let mx = points.reduce(0) { $0 + Double($1.index) } / n
-        let my = points.reduce(0) { $0 + $1.time } / n
+        var sx = 0.0, sy = 0.0
+        for p in points { sx += Double(p.index); sy += p.time }
+        let mx = sx / n, my = sy / n
         var sxx = 0.0, sxy = 0.0
         for p in points {
             let dx = Double(p.index) - mx
@@ -121,7 +123,7 @@ public enum GridEstimator {
         var start = 0
         while start < points.count {
             var end = min(points.count, start + 16)
-            guard end - start >= 8, var current = robustFit(Array(points[start..<end])) else {
+            guard end - start >= 8, var current = robustFit(points[start..<end]) else {
                 // 남은 박이 너무 적으면 앞 구간에 붙인다.
                 if var last = fits.popLast() {
                     last.points += points[start...]
@@ -139,9 +141,9 @@ public enum GridEstimator {
                     if misses >= 4 { end -= 3; break }
                 }
                 end += 1
-                if (end - start) % 16 == 0, let refit = robustFit(Array(points[start..<end])) { current = refit }
+                if (end - start) % 16 == 0, let refit = robustFit(points[start..<end]) { current = refit }
             }
-            if let refit = robustFit(Array(points[start..<end])) { current = refit }
+            if let refit = robustFit(points[start..<end]) { current = refit }
             fits.append(current)
             start = end
         }
@@ -202,24 +204,55 @@ public enum GridEstimator {
         let a = max(0, Int(from * rate)), b = min(onset.values.count, Int(to * rate))
         guard b - a > Int(rate * 16) else { return fit }
         let bpm0 = 60 / fit.period
+        let bpmStart = (bpm0 * (1 - span) * 100).rounded() / 100
+        let bpmEnd = bpm0 * (1 + span)
+        // 0이 아닌 어택 표본만 한 번 추린다. 위상은 이전과 같은 나머지 계산으로 구한다(역수 곱은 칸 경계에서 다른 칸에 넣는다).
+        var nzIndices: [Double] = []
+        var nzValues: [Double] = []
+        nzIndices.reserveCapacity((b - a) / 2)
+        nzValues.reserveCapacity((b - a) / 2)
+        onset.values.withUnsafeBufferPointer { buf in
+            for i in a..<b {
+                let v = buf[i]
+                if v > 0 {
+                    nzIndices.append(Double(i))
+                    nzValues.append(Double(v))
+                }
+            }
+        }
+        let nzCount = nzIndices.count
+        // 칸 수는 BPM이 낮을수록 많다. 첫 후보(bpmStart)의 칸 수가 최대다.
+        let maxBins = max(8, Int((60 / bpmStart * rate) / 2)) + 2
+        var histogram = [Double](repeating: 0, count: maxBins)
         var bestPeriod = fit.period, bestPeak = -1.0
         var step = 0
-        while true {
-            let bpm = (bpm0 * (1 - span) * 100).rounded() / 100 + Double(step) * 0.01
-            if bpm > bpm0 * (1 + span) { break }
-            step += 1
-            let periodFrames = 60 / bpm * rate
-            let bins = max(8, Int(periodFrames / 2))
-            var histogram = [Double](repeating: 0, count: bins)
-            for i in a..<b {
-                let v = onset.values[i]
-                guard v > 0 else { continue }
-                let phase = Double(i).truncatingRemainder(dividingBy: periodFrames) / periodFrames
-                histogram[min(bins - 1, Int(phase * Double(bins)))] += Double(v)
-            }
-            for j in 0..<bins {
-                let peak = histogram[(j + bins - 1) % bins] + histogram[j] + histogram[(j + 1) % bins]
-                if peak > bestPeak { bestPeak = peak; bestPeriod = 60 / bpm }
+        nzIndices.withUnsafeBufferPointer { idxBuf in
+            nzValues.withUnsafeBufferPointer { valBuf in
+                histogram.withUnsafeMutableBufferPointer { hist in
+                    while true {
+                        let bpm = bpmStart + Double(step) * 0.01
+                        if bpm > bpmEnd { break }
+                        step += 1
+                        let periodFrames = 60 / bpm * rate
+                        let bins = max(8, Int(periodFrames / 2))
+                        let lastBin = bins - 1
+                        for j in 0..<bins { hist[j] = 0 }
+                        for k in 0..<nzCount {
+                            let phase = idxBuf[k].truncatingRemainder(dividingBy: periodFrames) / periodFrames
+                            hist[min(lastBin, Int(phase * Double(bins)))] += valBuf[k]
+                        }
+                        // 어택이 모두 0이어도 이전처럼 첫 후보를 고른다(peak 0 > -1).
+                        var prev = hist[lastBin]
+                        var cur = hist[0]
+                        for j in 0..<bins {
+                            let next = hist[j + 1 < bins ? j + 1 : 0]
+                            let peak = prev + cur + next
+                            if peak > bestPeak { bestPeak = peak; bestPeriod = 60 / bpm }
+                            prev = cur
+                            cur = next
+                        }
+                    }
+                }
             }
         }
         var refined = fit
@@ -254,9 +287,14 @@ public enum GridEstimator {
 
     static func refinePhase(_ fit: Fit, onset: OnsetEnvelope) -> Fit {
         var fit = fit
-        let indices = Array(fit.firstIndex...max(fit.firstIndex, fit.lastIndex))
+        let lo = fit.firstIndex, hi = max(fit.firstIndex, fit.lastIndex)
+        let period = fit.period
         func score(_ intercept: Double) -> Double {
-            indices.reduce(0) { $0 + Double(onset.value(at: intercept + fit.period * Double($1))) }
+            var sum = 0.0
+            for index in lo...hi {
+                sum += Double(onset.value(at: intercept + period * Double(index)))
+            }
+            return sum
         }
         if halfBeatRatio > 0, score(fit.intercept + fit.period / 2) > score(fit.intercept) * halfBeatRatio {
             fit.intercept += fit.period / 2

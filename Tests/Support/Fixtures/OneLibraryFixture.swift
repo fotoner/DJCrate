@@ -20,15 +20,69 @@ public final class OneLibraryFixture {
     public init(journalMode: JournalMode = .wal, statements: [String]? = nil, property: Bool = true) throws {
         folder = FileManager.default.temporaryDirectory.appending(path: "djc-onelib-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if statements == nil, let template = try Self.templateURL(journalMode: journalMode, property: property) {
+            try FileManager.default.copyItem(at: template, to: url)
+            writer = try CipherDatabase(path: url.path, key: .passphrase(RekordboxKey.oneLibrary()), mode: .readWrite)
+            return
+        }
         let db = try CipherDatabase(path: url.path, key: .passphrase(RekordboxKey.oneLibrary()), mode: .create)
         writer = db
         try db.execute("PRAGMA journal_mode = \(journalMode.rawValue)")
-        for sql in statements ?? OneLibrarySchema.ddl() { try db.execute(sql) }
-        if property {
-            try db.run("""
-                INSERT INTO property (deviceName, dbVersion, numberOfContents, createdDate, backGroundColorType, myTagMasterDBID)
-                VALUES ('', '1000', 0, '2026-01-01', 0, 123456789)
-                """, [])
+        try db.execute("BEGIN")
+        do {
+            for sql in statements ?? OneLibrarySchema.ddl() { try db.execute(sql) }
+            if property {
+                try db.run("""
+                    INSERT INTO property (deviceName, dbVersion, numberOfContents, createdDate, backGroundColorType, myTagMasterDBID)
+                    VALUES ('', '1000', 0, '2026-01-01', 0, 123456789)
+                    """, [])
+            }
+            try db.execute("COMMIT")
+        } catch {
+            try? db.execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    private static let templateLock = NSLock()
+    nonisolated(unsafe) private static var templates: [String: URL] = [:]
+
+    /// 기본 스키마 DB를 프로세스당 한 번만 만들어 복사해 쓴다(매번 35개 DDL 실행·fsync 방지).
+    private static func templateURL(journalMode: JournalMode, property: Bool) throws -> URL? {
+        let key = "\(journalMode.rawValue)-\(property)"
+        return try templateLock.withLock {
+            if let existing = templates[key], FileManager.default.fileExists(atPath: existing.path) { return existing }
+            let dir = FileManager.default.temporaryDirectory.appending(path: "djc-onelib-template-\(ProcessInfo.processInfo.processIdentifier)-\(key)")
+            try? FileManager.default.removeItem(at: dir)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let target = dir.appending(path: "exportLibrary.db")
+            let db = try CipherDatabase(path: target.path, key: .passphrase(RekordboxKey.oneLibrary()), mode: .create)
+            try db.execute("PRAGMA journal_mode = \(journalMode.rawValue)")
+            try db.execute("BEGIN")
+            for sql in OneLibrarySchema.ddl() { try db.execute(sql) }
+            if property {
+                try db.run("""
+                    INSERT INTO property (deviceName, dbVersion, numberOfContents, createdDate, backGroundColorType, myTagMasterDBID)
+                    VALUES ('', '1000', 0, '2026-01-01', 0, 123456789)
+                    """, [])
+            }
+            try db.execute("COMMIT")
+            db.close()
+            templates[key] = target
+            return target
+        }
+    }
+
+    /// 여러 행을 한 트랜잭션으로 묶어 넣어 매 행 fsync 비용을 없앤다.
+    public func transaction(_ body: () throws -> Void) throws {
+        if writer == nil { writer = try open() }
+        try writer!.execute("BEGIN")
+        do {
+            try body()
+            try writer!.execute("COMMIT")
+        } catch {
+            try? writer?.execute("ROLLBACK")
+            throw error
         }
     }
 
