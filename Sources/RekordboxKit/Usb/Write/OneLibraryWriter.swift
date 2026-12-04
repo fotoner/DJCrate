@@ -394,42 +394,65 @@ enum OneLibraryRows {
                    changed.map(\.value) + [key.value])
     }
 
-    static func entries(_ db: CipherDatabase, _ playlist: UsbPlaylist) throws {
-        for (index, content) in (playlist.entries[.oneLibrary] ?? []).enumerated() {
-            try insert(db, "playlist_content", [("playlist_id", .int(playlist.id)), ("content_id", .int(content)), ("sequenceNo", .int(index + 1))])
+    static func insertBatch<T>(_ db: CipherDatabase, _ table: String, _ items: [T], values: (T) -> Values) throws {
+        guard let first = items.first else { return }
+        let firstValues = values(first)
+        let columns = firstValues.map(\.column).joined(separator: ", ")
+        let marks = Array(repeating: "?", count: firstValues.count).joined(separator: ", ")
+        let statement = try db.prepare("INSERT INTO \(table) (\(columns)) VALUES (\(marks))")
+        try statement.run(firstValues.map(\.value))
+        for item in items.dropFirst() {
+            try statement.run(values(item).map(\.value))
         }
     }
 
-    /// 새 DB의 행: `integer primary key` 표는 id 순(rowid = id), 항목 표는 목록 id·순번 순
+    static func entries(_ db: CipherDatabase, _ playlist: UsbPlaylist) throws {
+        let items = playlist.entries[.oneLibrary] ?? []
+        guard !items.isEmpty else { return }
+        let statement = try db.prepare("INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) VALUES (?, ?, ?)")
+        for (index, content) in items.enumerated() {
+            try statement.run([.int(playlist.id), .int(content), .int(index + 1)])
+        }
+    }
+
+    /// 새 DB의 행: `integer primary key` 표는 id 순(rowid = id), 항목 표는 목록 id·순번 순.
+    /// 표마다 준비 문장(`PreparedStatement`) 하나를 재사용해 수만 번의 SQL 파싱·준비를 없앤다.
     static func insertAll(_ library: UsbLibrary, _ db: CipherDatabase) throws {
         let model = library.canonicalized()
-        for track in model.tracks { try insert(db, "content", content(track)) }
-        for row in model.genres { try insert(db, "genre", named(row, id: "genre_id")) }
-        for row in model.artists { try insert(db, "artist", artist(row)) }
-        for row in model.albums { try insert(db, "album", album(row)) }
-        for row in model.labels { try insert(db, "label", named(row, id: "label_id")) }
-        for row in model.keys { try insert(db, "key", named(row, id: "key_id")) }
-        for row in model.colors { try insert(db, "color", named(row, id: "color_id")) }
-        for row in model.images { try insert(db, "image", image(row)) }
-        for row in model.playlists { try insert(db, "playlist", playlist(row)) }
-        for row in model.playlists { try entries(db, row) }
-        for tag in model.myTags {
-            try insert(db, "myTag", [("myTag_id", .int(Int(tag.id))), ("sequenceNo", .int(tag.sequenceNo)), ("name", .text(tag.name)),
-                                     ("attribute", .int(tag.isCategory ? 1 : 0)), ("myTag_id_parent", .int(Int(tag.parentID)))])
+        try insertBatch(db, "content", model.tracks, values: content)
+        try insertBatch(db, "genre", model.genres) { named($0, id: "genre_id") }
+        try insertBatch(db, "artist", model.artists, values: artist)
+        try insertBatch(db, "album", model.albums, values: album)
+        try insertBatch(db, "label", model.labels) { named($0, id: "label_id") }
+        try insertBatch(db, "key", model.keys) { named($0, id: "key_id") }
+        try insertBatch(db, "color", model.colors) { named($0, id: "color_id") }
+        try insertBatch(db, "image", model.images, values: image)
+        try insertBatch(db, "playlist", model.playlists, values: playlist)
+        if model.playlists.contains(where: { !($0.entries[.oneLibrary]?.isEmpty ?? true) }) {
+            let entryStmt = try db.prepare("INSERT INTO playlist_content (playlist_id, content_id, sequenceNo) VALUES (?, ?, ?)")
+            for row in model.playlists {
+                for (index, contentID) in (row.entries[.oneLibrary] ?? []).enumerated() {
+                    try entryStmt.run([.int(row.id), .int(contentID), .int(index + 1)])
+                }
+            }
         }
-        for link in model.myTagLinks {
-            try insert(db, "myTag_content", [("myTag_id", .int(Int(link.myTagID))), ("content_id", .int(link.contentID))])
+        try insertBatch(db, "myTag", model.myTags) { tag in
+            [("myTag_id", .int(Int(tag.id))), ("sequenceNo", .int(tag.sequenceNo)), ("name", .text(tag.name)),
+             ("attribute", .int(tag.isCategory ? 1 : 0)), ("myTag_id_parent", .int(Int(tag.parentID)))]
         }
-        for item in model.menuItems {
-            try insert(db, "menuItem", [("menuItem_id", .int(item.id)), ("kind", .int(item.kind)), ("name", .text(menuName(item.name)))])
+        try insertBatch(db, "myTag_content", model.myTagLinks) { link in
+            [("myTag_id", .int(Int(link.myTagID))), ("content_id", .int(link.contentID))]
         }
-        for row in model.categories {
-            try insert(db, "category", [("category_id", .int(row.id)), ("menuItem_id", .int(row.menuItemID)), ("sequenceNo", .int(row.sequenceNo)),
-                                        ("isVisible", .int(row.isVisible ? 1 : 0))])
+        try insertBatch(db, "menuItem", model.menuItems) { item in
+            [("menuItem_id", .int(item.id)), ("kind", .int(item.kind)), ("name", .text(menuName(item.name)))]
         }
-        for row in model.sorts {
-            try insert(db, "sort", [("sort_id", .int(row.id)), ("menuItem_id", .int(row.menuItemID)), ("sequenceNo", .int(row.sequenceNo)),
-                                    ("isVisible", .int(row.isVisible ? 1 : 0)), ("isSelectedAsSubColumn", .int(row.isSelectedAsSubColumn ? 1 : 0))])
+        try insertBatch(db, "category", model.categories) { row in
+            [("category_id", .int(row.id)), ("menuItem_id", .int(row.menuItemID)), ("sequenceNo", .int(row.sequenceNo)),
+             ("isVisible", .int(row.isVisible ? 1 : 0))]
+        }
+        try insertBatch(db, "sort", model.sorts) { row in
+            [("sort_id", .int(row.id)), ("menuItem_id", .int(row.menuItemID)), ("sequenceNo", .int(row.sequenceNo)),
+             ("isVisible", .int(row.isVisible ? 1 : 0)), ("isSelectedAsSubColumn", .int(row.isSelectedAsSubColumn ? 1 : 0))]
         }
         let property = model.property
         try insert(db, "property", [("deviceName", .text(property.deviceName)), ("dbVersion", .text(property.dbVersion)),

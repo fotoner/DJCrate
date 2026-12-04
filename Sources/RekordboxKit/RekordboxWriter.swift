@@ -646,6 +646,13 @@ public enum RekordboxWriter {
                 }
             }
             // 태그는 마지막: 곡 행을 한 번 더 고쳐 가장 큰 변경 번호를 받는다(큐·그리드·분석·그림을 쓴 곡이면 그 뒤 편집처럼).
+            var writtenByContent: [String: [Int]] = [:]
+            for i in written.indices { writtenByContent[written[i].contentID, default: []].append(i) }
+            var drawnByContent: [String: [Int]] = [:]
+            for i in drawn.indices where drawn[i].track["rb_local_usn"] != nil { drawnByContent[drawn[i].plan.contentID, default: []].append(i) }
+            var regriddedByContent: [String: [Int]] = [:]
+            for i in regridded.indices { regriddedByContent[regridded[i].contentID, default: []].append(i) }
+            var albumOwner: [String: Int] = [:]
             for draft in tags {
                 try db.execute("SAVEPOINT djc_tags")
                 let savedUSN = usn
@@ -653,22 +660,28 @@ public enum RekordboxWriter {
                     let result = try applyTags(draft, db: db, usn: &usn, stamp: stamp, writable: tagKeys, scopes: tagScopes)
                     tagOutcomes.append(result.outcome)
                     // 여러 곡이 같은 앨범을 저장하거나 마지막 참조를 놓으면(지움·258) 뒤 편집이 그 행 검증을 맡는다.
-                    let replacedAlbums = Set(result.expectation.touchedAlbums.keys).union(result.expectation.releasedAlbums)
-                    for i in tagged.indices {
-                        for id in replacedAlbums { tagged[i].touchedAlbums.removeValue(forKey: id) }
+                    for id in result.expectation.touchedAlbums.keys {
+                        if let prev = albumOwner[id] { tagged[prev].touchedAlbums.removeValue(forKey: id) }
+                        albumOwner[id] = tagged.count
+                    }
+                    for id in result.expectation.releasedAlbums {
+                        if let prev = albumOwner.removeValue(forKey: id) { tagged[prev].touchedAlbums.removeValue(forKey: id) }
                     }
                     tagged.append(result.expectation)
-                    for i in written.indices where written[i].contentID == result.expectation.contentID {
-                        written[i].expectation.contentUSN = usn
+                    let contentID = result.expectation.contentID
+                    if let indices = writtenByContent[contentID] {
+                        for i in indices { written[i].expectation.contentUSN = usn }
                     }
                     // 그림을 넣거나 지운 곡도 곡 행 번호의 마지막 값은 태그 쪽이다.
-                    for i in drawn.indices where drawn[i].plan.contentID == result.expectation.contentID && drawn[i].track["rb_local_usn"] != nil {
-                        drawn[i].track["rb_local_usn"] = .int(usn)
+                    if let indices = drawnByContent[contentID] {
+                        for i in indices { drawn[i].track["rb_local_usn"] = .int(usn) }
                     }
                     // BPM을 고친 곡이면 곡 정보 변경 횟수·변경 번호의 마지막 값은 태그 쪽이다.
-                    for i in regridded.indices where regridded[i].contentID == result.expectation.contentID {
-                        regridded[i].content["TrackInfoUpdated"] = .text(result.expectation.trackInfoUpdated)
-                        regridded[i].content["rb_local_usn"] = .int(usn)
+                    if let indices = regriddedByContent[contentID] {
+                        for i in indices {
+                            regridded[i].content["TrackInfoUpdated"] = .text(result.expectation.trackInfoUpdated)
+                            regridded[i].content["rb_local_usn"] = .int(usn)
+                        }
                     }
                     try db.execute("RELEASE djc_tags")
                     // 곡 정보를 썼으면 그 곡이 든 살아 있는 목록마다 XML Timestamp를 쓴 시각으로. 정보 패널 아홉 칸과 키가 모두 같다

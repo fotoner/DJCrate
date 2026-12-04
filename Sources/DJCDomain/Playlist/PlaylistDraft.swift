@@ -101,7 +101,15 @@ public struct PlaylistDraft: Codable, Hashable, Sendable {
     /// - Returns: 더한 뒤 모양
     @discardableResult
     public mutating func append(_ edit: PlaylistEdit, rekordbox: PlaylistLayout, frozen: Set<UUID> = []) throws -> PlaylistLayout {
-        let before = project(onto: rekordbox, frozen: frozen).layout
+        var current = project(onto: rekordbox, frozen: frozen).layout
+        try append(edit, rekordbox: rekordbox, onto: &current, frozen: frozen)
+        return current
+    }
+
+    /// 이미 계산한 현재 모양(`current`) 위에 편집 하나를 이어 얹는다(묶음 추가에서 매 단계 `project` 재실행을 없앤다).
+    public mutating func append(_ edit: PlaylistEdit, rekordbox: PlaylistLayout, onto current: inout PlaylistLayout,
+                                frozen: Set<UUID> = []) throws {
+        let before = current
         var after = before
         try after.apply(edit)
         var draft = self
@@ -110,7 +118,7 @@ public struct PlaylistDraft: Codable, Hashable, Sendable {
         let needs = Self.needs(edit, in: before, rekordbox: rekordbox, structure: afterFrozen)
         // 쓰고 있는 단계가 기대는 목록의 공유 기준은 바꾸지 않는다(그 단계의 해시·판이 바뀌어 쓴 뒤 정리가 찾지 못한다).
         // 그런 목록과 쓰고 있는 단계가 바꾸는 목록(쓴 뒤 모양이 지금 rekordbox와 다르다)에 새 단계가 기대는 기준은 그 단계 안에 둔다
-        let writingDepends = Set(steps.filter { isFrozen($0, frozen) }.flatMap(\.depends))
+        let writingDepends = frozen.isEmpty ? Set<String>() : Set(steps.filter { isFrozen($0, frozen) }.flatMap(\.depends))
         var own: [String: Base] = [:]
         for need in needs {
             let then = afterFrozen.flatMap { Self.makeBase(need.id, children: need.children, in: $0) }
@@ -136,7 +144,7 @@ public struct PlaylistDraft: Codable, Hashable, Sendable {
         }
         draft.pruneBase()
         self = draft
-        return after
+        current = after
     }
 
     /// 쓰고 있는 단계(`frozen`)만 얹은 모양(그 단계들을 쓴 뒤의 rekordbox 모양)

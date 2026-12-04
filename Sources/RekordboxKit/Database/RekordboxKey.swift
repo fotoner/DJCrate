@@ -12,18 +12,25 @@ public enum RekordboxKey {
     static let oneLibraryBlob = "PN_1dH8$oLJY)16j_RvM6qphWw`476>;C1cWmI#se(PG`j}~xAjlufj?`#0i{;=glh(SkW)y0>n?YEiD`l%t("
     static let xorKey = Array("657f48f84c437cc1".utf8)
 
+    private static let cachedMasterKey: Result<String, any Error> = Result {
+        try derive(blob: blob) { $0.hasPrefix("402fd") && $0.allSatisfy(\.isHexDigit) }
+    }
+    private static let cachedOneLibraryKey: Result<String, any Error> = Result {
+        try derive(blob: oneLibraryBlob) { key in
+            key.count == 64 && key.unicodeScalars.allSatisfy { $0.isASCII && CharacterSet.alphanumerics.contains($0) }
+                && !key.allSatisfy(\.isHexDigit)
+        }
+    }
+
     /// 로컬 `master.db` 키(16진수)
     public static func derive() throws -> String {
-        try derive(blob: blob) { $0.hasPrefix("402fd") && $0.allSatisfy(\.isHexDigit) }
+        try cachedMasterKey.get()
     }
 
     /// OneLibrary(exportLibrary.db) 문자열 키. pyrekordbox(MIT) devicelib_plus BLOB을 같은 방법으로 푼다.
     /// 64자 영숫자이고 16진수만으로 되어 있지 않아야 한다(`PRAGMA key`에 문자열 그대로 넣는 키).
     public static func oneLibrary() throws -> String {
-        try derive(blob: oneLibraryBlob) { key in
-            key.count == 64 && key.unicodeScalars.allSatisfy { $0.isASCII && CharacterSet.alphanumerics.contains($0) }
-                && !key.allSatisfy(\.isHexDigit)
-        }
+        try cachedOneLibraryKey.get()
     }
 
     /// base85 → XOR(xorKey) → zlib. 결과가 `validate`를 통과하지 않으면 던진다.

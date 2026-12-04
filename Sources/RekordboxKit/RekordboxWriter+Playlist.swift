@@ -247,7 +247,8 @@ extension RekordboxWriter {
             // 지운 행 몫으로 번호 하나를 비우고, 남은 곡은 자리가 그대로인 곡까지 모두 다시 매겨 번호 하나를 같이 받는다.
             usn += 1
             for entry in removed { _ = try db.run("DELETE FROM djmdSongPlaylist WHERE ID = ?", [.text(entry.id)]) }
-            var remaining = rows.filter { row in !removed.contains { $0.id == row.id } }
+            let removedIDs = Set(removed.map(\.id))
+            var remaining = rows.filter { !removedIDs.contains($0.id) }
             if !remaining.isEmpty {
                 usn += 1
                 for i in remaining.indices {
@@ -263,7 +264,8 @@ extension RekordboxWriter {
             let node = try trackList(playlist, work: work)
             let rows = work.tree.entries[node.id] ?? []
             let moving = try matching(entries, in: rows, playlist: node)
-            var order = rows.filter { row in !moving.contains { $0.id == row.id } }
+            let movingIDs = Set(moving.map(\.id))
+            var order = rows.filter { !movingIDs.contains($0.id) }
             order.insert(contentsOf: moving, at: min(max(to - 1, 0), order.count))
             // 자리가 바뀐 곡만 번호 하나를 같이 받는다.
             let changed = order.indices.filter { order[$0].trackNo != $0 + 1 }
@@ -313,12 +315,24 @@ extension RekordboxWriter {
 
     /// 편집이 가리키는 곡 항목. 그 자리에 그 곡이 없으면(편집을 만든 뒤 rekordbox에서 목록이 바뀜) 막는다.
     static func matching(_ entries: [PlaylistEntry], in rows: [PlaylistTree.Entry], playlist: PlaylistTree.Node) throws -> [PlaylistTree.Entry] {
-        guard Set(entries.map(\.trackNo)).count == entries.count else { throw PlaylistBlocked(name: playlist.name, reason: String(ui: "같은 자리를 두 번 가리킵니다")) }
-        let picked = try entries.map { entry in
-            guard let row = rows.first(where: { $0.trackNo == entry.trackNo && $0.contentID == entry.contentID }) else {
+        var seenTrackNos = Set<Int>()
+        seenTrackNos.reserveCapacity(entries.count)
+        for entry in entries {
+            guard seenTrackNos.insert(entry.trackNo).inserted else {
+                throw PlaylistBlocked(name: playlist.name, reason: String(ui: "같은 자리를 두 번 가리킵니다"))
+            }
+        }
+        // 같은 TrackNo 행이 여럿인 사본도 이전처럼 자리와 곡이 모두 맞는 첫 행을 고른다
+        var byTrackNo: [Int: [PlaylistTree.Entry]] = [:]
+        byTrackNo.reserveCapacity(rows.count)
+        for row in rows { byTrackNo[row.trackNo, default: []].append(row) }
+        var picked: [PlaylistTree.Entry] = []
+        picked.reserveCapacity(entries.count)
+        for entry in entries {
+            guard let row = byTrackNo[entry.trackNo]?.first(where: { $0.contentID == entry.contentID }) else {
                 throw PlaylistBlocked(name: playlist.name, reason: String(ui: "\(entry.trackNo)번째 곡이 편집을 만들 때와 다릅니다. 목록을 다시 읽은 뒤 고치세요"))
             }
-            return row
+            picked.append(row)
         }
         return picked.sorted { $0.trackNo < $1.trackNo }
     }

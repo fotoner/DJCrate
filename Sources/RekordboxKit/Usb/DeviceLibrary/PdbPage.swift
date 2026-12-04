@@ -56,32 +56,40 @@ public struct PdbPage: Sendable {
     public init(data: Data) throws {
         guard data.count == Self.size else { throw UsbError.readFailed(detail: "pdb page size \(data.count)") }
         let data = Data(data)
-        let bytes = [UInt8](data)
-        func u16(_ at: Int) -> UInt16 { UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8 }
-        func u32(_ at: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(bytes[at + $1]) << (8 * $1) } }
-        let counts = Self.unpackRowCounts(data[0x18..<0x1B])
-        let header = PdbPageHeader(pageIndex: u32(0x04), type: u32(0x08), nextPage: u32(0x0C), sequence: u32(0x10), u2: u32(0x14),
-                                   rowSlots: counts.slots, liveRows: counts.live, flags: bytes[0x1B],
-                                   freeSize: u16(0x1C), usedSize: u16(0x1E), txRowCount: u16(0x20), txRowIndex: u16(0x22),
-                                   u6: u16(0x24), u7: u16(0x26))
-        // 인덱스 쪽은 행이 없다(본문은 지운 행이 있는 쪽 목록)
-        let slotCount = header.isIndex ? 0 : header.rowSlots
-        guard Self.heapStart + Self.indexSize(slots: slotCount) <= Self.size else {
-            throw UsbError.readFailed(detail: "pdb page \(header.pageIndex) row index overflows (\(slotCount) slots)")
-        }
-        var slots: [PdbRowSlot] = []
-        slots.reserveCapacity(slotCount)
-        for index in 0..<slotCount {
-            let base = Self.size - (index / 16) * Self.groupSize, bit = index % 16
-            slots.append(PdbRowSlot(index: index, offset: Int(u16(base - 6 - 2 * bit)),
-                                    isLive: u16(base - 4) >> bit & 1 == 1, inTransaction: u16(base - 2) >> bit & 1 == 1))
+        let (header, slots): (PdbPageHeader, [PdbRowSlot]) = try data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            func u16(_ at: Int) -> UInt16 { UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8 }
+            func u32(_ at: Int) -> UInt32 {
+                UInt32(bytes[at]) | UInt32(bytes[at + 1]) << 8 | UInt32(bytes[at + 2]) << 16 | UInt32(bytes[at + 3]) << 24
+            }
+            let packed = Int(bytes[0x18]) | Int(bytes[0x19]) << 8 | Int(bytes[0x1A]) << 16
+            let header = PdbPageHeader(pageIndex: u32(0x04), type: u32(0x08), nextPage: u32(0x0C), sequence: u32(0x10), u2: u32(0x14),
+                                       rowSlots: packed & 0x1FFF, liveRows: packed >> 13, flags: bytes[0x1B],
+                                       freeSize: u16(0x1C), usedSize: u16(0x1E), txRowCount: u16(0x20), txRowIndex: u16(0x22),
+                                       u6: u16(0x24), u7: u16(0x26))
+            // 인덱스 쪽은 행이 없다(본문은 지운 행이 있는 쪽 목록)
+            let slotCount = header.isIndex ? 0 : header.rowSlots
+            guard Self.heapStart + Self.indexSize(slots: slotCount) <= Self.size else {
+                throw UsbError.readFailed(detail: "pdb page \(header.pageIndex) row index overflows (\(slotCount) slots)")
+            }
+            var slots: [PdbRowSlot] = []
+            slots.reserveCapacity(slotCount)
+            for index in 0..<slotCount {
+                let base = Self.size - (index / 16) * Self.groupSize, bit = index % 16
+                slots.append(PdbRowSlot(index: index, offset: Int(u16(base - 6 - 2 * bit)),
+                                        isLive: u16(base - 4) >> bit & 1 == 1, inTransaction: u16(base - 2) >> bit & 1 == 1))
+            }
+            return (header, slots)
         }
         let used = Int(header.usedSize)
         let offsets = Set(slots.map(\.offset)).sorted()
-        ends = slots.map { slot in
-            let next = offsets.first { $0 > slot.offset } ?? used
-            return min(next, used)
+        var nextAfter: [Int: Int] = [:]
+        nextAfter.reserveCapacity(offsets.count)
+        for i in offsets.indices {
+            let next = i + 1 < offsets.count ? offsets[i + 1] : used
+            nextAfter[offsets[i]] = min(next, used)
         }
+        ends = slots.map { nextAfter[$0.offset] ?? used }
         self.header = header
         self.data = data
         self.slots = slots

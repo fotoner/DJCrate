@@ -7,6 +7,9 @@ public struct LibraryRead {
     private let library: RekordboxLibrary
     private let tracks: [Track]
     private let byID: [String: Track]
+    private let sortedPlaylists: [RekordboxPlaylist]
+    private let playlistsByID: [String: RekordboxPlaylist]
+    private let childrenByParent: [String: [RekordboxPlaylist]]
     private let home: URL
     private let shareRoot: URL
     private let commentRule: (any CommentRule)?
@@ -17,6 +20,10 @@ public struct LibraryRead {
         library = try RekordboxLibrary.load(snapshot: snapshot)
         tracks = library.tracks.sorted { $0.id < $1.id }
         byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let sorted = library.playlists.sorted { ($0.seq, $0.id) < ($1.seq, $1.id) }
+        sortedPlaylists = sorted
+        playlistsByID = Dictionary(sorted.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        childrenByParent = Dictionary(grouping: sorted, by: \.parentID)
         self.commentRule = commentPreset.rule
         self.home = home
         self.shareRoot = shareRoot ?? snapshot.deletingLastPathComponent().appending(path: "share")
@@ -230,27 +237,23 @@ public struct LibraryRead {
         return state
     }
 
-    private var sortedPlaylists: [RekordboxPlaylist] {
-        library.playlists.sorted { ($0.seq, $0.id) < ($1.seq, $1.id) }
-    }
-
     private func missingPlaylist() -> ReadFailure {
         ReadFailure("not_found", String(ui: "재생 목록을 찾지 못했습니다. playlists로 ID를 확인하세요"))
     }
 
     private func playlistTracks(id: String, visited: Set<String> = []) throws -> [Track] {
-        guard let playlist = library.playlists.first(where: { $0.id == id }) else { throw missingPlaylist() }
+        guard let playlist = playlistsByID[id] else { throw missingPlaylist() }
         guard !visited.contains(id) else { return [] }
         if !playlist.isFolder { return playlist.trackIDs.compactMap { byID[$0] } }
         var seen = Set<String>()
-        return try sortedPlaylists.filter { $0.parentID == id }.flatMap {
+        return try (childrenByParent[id] ?? []).flatMap {
             try playlistTracks(id: $0.id, visited: visited.union([id]))
         }.filter { seen.insert($0.id).inserted }
     }
 
     private func record(_ playlist: RekordboxPlaylist, tree: Bool, visited: Set<String> = []) -> PlaylistRecord {
         let children = tree && playlist.isFolder && !visited.contains(playlist.id)
-            ? sortedPlaylists.filter { $0.parentID == playlist.id }.map { record($0, tree: true, visited: visited.union([playlist.id])) } : nil
+            ? (childrenByParent[playlist.id] ?? []).map { record($0, tree: true, visited: visited.union([playlist.id])) } : nil
         return PlaylistRecord(id: playlist.id, name: playlist.name, parentID: playlist.parentID, sequence: playlist.seq,
                               isFolder: playlist.isFolder, trackCount: (try? playlistTracks(id: playlist.id).count) ?? 0, children: children)
     }

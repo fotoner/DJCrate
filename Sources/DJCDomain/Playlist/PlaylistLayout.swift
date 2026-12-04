@@ -56,13 +56,16 @@ public struct PlaylistLayout: Hashable, Sendable {
 
         /// 넣을 곡을 새 곡과 이미 든 곡으로 가른다(넣을 곡 안의 중복도 한 번만).
         public func split(adding contentIDs: [String]) -> (new: [String], duplicates: [String]) {
-            var present = Set(trackIDs), new: [String] = [], duplicates: [String] = []
+            var present = Set(entries.map(\.contentID))
+            var newSeen = Set<String>(), dupSeen = Set<String>()
+            var new: [String] = [], duplicates: [String] = []
             for id in contentIDs {
                 if present.contains(id) {
-                    if !new.contains(id), !duplicates.contains(id) { duplicates.append(id) }
+                    if !newSeen.contains(id), dupSeen.insert(id).inserted { duplicates.append(id) }
                 } else {
                     new.append(id)
                     present.insert(id)
+                    newSeen.insert(id)
                 }
             }
             return (new, duplicates)
@@ -162,13 +165,24 @@ public struct PlaylistLayout: Hashable, Sendable {
         case let .removeTracks(ref, entries):
             let item = try trackList(ref)
             let picked = try matching(entries, in: item)
-            let rest = item.entries.indices.filter { !picked.contains($0) }.map { item.entries[$0] }
-            items[item.id]?.entries = picked.isEmpty ? item.entries : Self.renumbered(rest)
+            guard !picked.isEmpty else { return }
+            let pickedSet = Set(picked)
+            var rest: [PlaylistEntry] = []
+            rest.reserveCapacity(item.entries.count - picked.count)
+            for idx in item.entries.indices where !pickedSet.contains(idx) {
+                rest.append(item.entries[idx])
+            }
+            items[item.id]?.entries = Self.renumbered(rest)
 
         case let .moveTracks(ref, entries, to):
             let item = try trackList(ref)
             let picked = try matching(entries, in: item)
-            var rest = item.entries.indices.filter { !picked.contains($0) }.map { item.entries[$0] }
+            let pickedSet = Set(picked)
+            var rest: [PlaylistEntry] = []
+            rest.reserveCapacity(item.entries.count)
+            for idx in item.entries.indices where !pickedSet.contains(idx) {
+                rest.append(item.entries[idx])
+            }
             rest.insert(contentsOf: picked.map { item.entries[$0] }, at: min(max(to - 1, 0), rest.count))
             items[item.id]?.entries = Self.renumbered(rest)
         }
@@ -210,13 +224,28 @@ public struct PlaylistLayout: Hashable, Sendable {
 
     /// 편집이 가리키는 곡 자리(TrackNo 순서의 번호). 그 자리에 그 곡이 없으면 막는다.
     func matching(_ entries: [PlaylistEntry], in item: Item) throws -> [Int] {
-        guard Set(entries.map(\.trackNo)).count == entries.count else { throw Blocked(String(ui: "같은 자리를 두 번 가리킵니다")) }
-        return try entries.map { entry in
-            guard let index = item.entries.firstIndex(of: entry) else {
+        var seenTrackNos = Set<Int>()
+        seenTrackNos.reserveCapacity(entries.count)
+        for entry in entries {
+            guard seenTrackNos.insert(entry.trackNo).inserted else {
+                throw Blocked(String(ui: "같은 자리를 두 번 가리킵니다"))
+            }
+        }
+        // 같은 자리·곡의 행이 여럿이면 쓰기(RekordboxWriter.matching)처럼 첫 행을 고른다
+        var byEntry: [PlaylistEntry: Int] = [:]
+        byEntry.reserveCapacity(item.entries.count)
+        for (idx, existing) in item.entries.enumerated() where byEntry[existing] == nil {
+            byEntry[existing] = idx
+        }
+        var indices: [Int] = []
+        indices.reserveCapacity(entries.count)
+        for entry in entries {
+            guard let index = byEntry[entry] else {
                 throw Blocked(String(ui: "\(entry.trackNo)번째 곡이 편집을 만들 때와 다릅니다. 목록을 다시 읽은 뒤 고치세요"))
             }
-            return index
-        }.sorted()
+            indices.append(index)
+        }
+        return indices.sorted()
     }
 }
 

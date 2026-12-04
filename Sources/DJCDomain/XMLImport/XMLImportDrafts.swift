@@ -328,6 +328,11 @@ public enum XMLImportDrafts {
     static func playlists(_ changes: [XMLLibraryDiff.PlaylistChange], layout: PlaylistLayout, draft initial: PlaylistDraft,
                           newKey: () -> String, into plan: inout Plan) {
         var draft = initial
+        var current = draft.project(onto: layout).layout
+        var touchedIDs = Set(draft.steps.compactMap { step -> String? in
+            if case let .id(id) = step.edit.playlist { return id }
+            return nil
+        })
         var edited = 0
         // 새 목록·폴더는 부모 맨 위에 생기므로, 뒤 목록부터 만들어 XML 순서를 지킨다.
         let ordered = changes.filter { $0.kind == .changed } + changes.filter { $0.kind == .missing }.reversed()
@@ -335,6 +340,7 @@ public enum XMLImportDrafts {
             let subject = change.path.joined(separator: " / ")
             func note(_ reason: String) { plan.losses.append(Note(kind: .playlist, libraryKey: nil, subject: subject, reason: reason)) }
             var trial = draft
+            var trialLayout = current
             do {
                 switch change.kind {
                 case .changed:
@@ -342,7 +348,7 @@ public enum XMLImportDrafts {
                         note(String(ui: "목록을 라이브러리에서 찾지 못했습니다. ‘rekordbox와 동기화’를 한 뒤 다시 가져오세요"))
                         continue
                     }
-                    if draft.base[id] != nil || draft.steps.contains(where: { $0.edit.playlist == .id(id) }) {
+                    if draft.base[id] != nil || touchedIDs.contains(id) {
                         plan.skipped.append(Note(kind: .playlist, libraryKey: nil, subject: subject, reason: existingReason(.playlist)))
                         continue
                     }
@@ -358,22 +364,22 @@ public enum XMLImportDrafts {
                     if change.xmlEntries.starts(with: change.libraryEntries) {
                         // 뒤에 곡만 더했으면 곡 넣기만 한다(다시 넣지 않아 기존 항목이 그대로다).
                         let appended = Array(change.xmlEntries.dropFirst(change.libraryEntries.count))
-                        if !appended.isEmpty { try trial.append(.addTracks(playlist: .id(id), contentIDs: appended), rekordbox: layout) }
+                        if !appended.isEmpty { try trial.append(.addTracks(playlist: .id(id), contentIDs: appended), rekordbox: layout, onto: &trialLayout) }
                     } else {
-                        if !item.entries.isEmpty { try trial.append(.removeTracks(playlist: .id(id), entries: item.entries), rekordbox: layout) }
-                        if !change.xmlEntries.isEmpty { try trial.append(.addTracks(playlist: .id(id), contentIDs: change.xmlEntries), rekordbox: layout) }
+                        if !item.entries.isEmpty { try trial.append(.removeTracks(playlist: .id(id), entries: item.entries), rekordbox: layout, onto: &trialLayout) }
+                        if !change.xmlEntries.isEmpty { try trial.append(.addTracks(playlist: .id(id), contentIDs: change.xmlEntries), rekordbox: layout, onto: &trialLayout) }
                     }
+                    touchedIDs.insert(id)
                 case .missing:
-                    var projected = trial.project(onto: layout).layout
                     var parent = PlaylistLayout.root
                     var blocked = false
                     for name in change.path.dropLast() {
-                        let same = projected.children(of: parent).filter { $0.name == name }
+                        let same = trialLayout.children(of: parent).filter { $0.name == name }
                         if same.count == 1, same[0].isFolder {
                             parent = same[0].id
                         } else if same.isEmpty {
                             let key = newKey()
-                            projected = try trial.append(.create(key: key, name: name, isFolder: true, parent: ref(parent)), rekordbox: layout)
+                            try trial.append(.create(key: key, name: name, isFolder: true, parent: ref(parent)), rekordbox: layout, onto: &trialLayout)
                             parent = PlaylistRef.new(key).layoutID
                         } else {
                             blocked = true
@@ -384,7 +390,7 @@ public enum XMLImportDrafts {
                         note(String(ui: "이름이 같은 폴더가 여럿이거나 목록과 겹쳐 어느 폴더에 만들지 모릅니다. rekordbox에서 이름을 정리한 뒤 다시 가져오세요"))
                         continue
                     }
-                    let existing = projected.children(of: parent).filter { $0.name == name }
+                    let existing = trialLayout.children(of: parent).filter { $0.name == name }
                     if existing.contains(where: \.isSmart) {
                         note(smartListReason)
                         continue
@@ -395,8 +401,8 @@ public enum XMLImportDrafts {
                         continue
                     }
                     let key = newKey()
-                    try trial.append(.create(key: key, name: name, isFolder: false, parent: ref(parent)), rekordbox: layout)
-                    if !change.xmlEntries.isEmpty { try trial.append(.addTracks(playlist: .new(key), contentIDs: change.xmlEntries), rekordbox: layout) }
+                    try trial.append(.create(key: key, name: name, isFolder: false, parent: ref(parent)), rekordbox: layout, onto: &trialLayout)
+                    if !change.xmlEntries.isEmpty { try trial.append(.addTracks(playlist: .new(key), contentIDs: change.xmlEntries), rekordbox: layout, onto: &trialLayout) }
                 }
             } catch let blocked as PlaylistLayout.Blocked {
                 note(blocked.reason)
@@ -406,6 +412,7 @@ public enum XMLImportDrafts {
                 continue
             }
             draft = trial
+            current = trialLayout
             edited += 1
             if change.kind == .missing, change.unmatchedEntries > 0 {
                 note(String(ui: "XML 목록의 곡 \(change.unmatchedEntries)개는 라이브러리에서 맞추지 못해 넣지 않았습니다"))
