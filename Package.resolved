@@ -1,13 +1,13 @@
 {
-  "originHash" : "7add69f2b880c05b1242710e966e22fac1d048859fa7c149dbf19b6680328aee",
+  "originHash" : "6d8e3fc37a828e3340905233f8d69883caf8f2d2faf2e17627a29279a29bda80",
   "pins" : [
     {
       "identity" : "djlinkkit",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ImBada/DJLinkKit",
       "state" : {
-        "revision" : "ca824f710fd731a35709a3b664a6be4257d0019c",
-        "version" : "0.1.6"
+        "revision" : "923ff83848c7e06eaabb7433e6511affdd60eafb",
+        "version" : "0.1.7"
       }
     },
     {

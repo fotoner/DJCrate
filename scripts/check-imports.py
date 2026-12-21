@@ -47,7 +47,7 @@ DEBT = ROOT / "scripts/import-debt.txt"
 
 # 프로젝트 모듈 전부(이 밖의 import는 시스템·외부 모듈이라 보지 않는다). SQLCipher도 이 저장소가 고른 의존이라 본다.
 INFRA = {"RekordboxKit", "DJCStorage", "DJCAnalysis", "DJCEnvironment", "DJCLink"}
-# DJLinkKit 0.1.6의 Package.swift 타깃 전부. 버전을 올릴 때 목록을 맞춘다(LNK-7).
+# DJLinkKit 0.1.7의 Package.swift 타깃 전부. 버전을 올릴 때 목록을 맞춘다(LNK-7).
 DJLINK_MODULES = {
     "DJLinkKit", "DJLinkControl", "DJLinkPassive", "CPcap", "djlink",
     "DJLinkExport", "DJLinkExportSupport", "DJLinkExportProtocol", "DJLinkExportNFS", "DJLinkExportDBServer",

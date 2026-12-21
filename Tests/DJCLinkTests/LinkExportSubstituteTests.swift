@@ -53,6 +53,18 @@ struct LinkExportSubstituteTests {
         #expect(files.tracks.map(\.id) == [3])
     }
 
+    @Test func 보이는_이름은_사본으로_잇고_바꿔_끼울_원본도_사본이다() async {
+        // CDJ-3000X는 확장자 없는 경로에 READ를 보내지 않아 이름에 확장자를 붙인다(#433). NFS 노드는 사본 경로로 등록되므로
+        // WAV로 바꿔 끼울 때도 사본을 넘겨야 `redirect_file`이 그 노드를 찾는다
+        let track = LinkExportTrack(id: 7, title: "곡", artist: "", album: "", genre: "", key: "", bpmX100: 0, lengthSeconds: 0,
+                                    path: "/.vol/1/2.flac", analysisPath: "", fileType: 5, bitrate: 0, rating: 0, comment: "", cues: [])
+        let probe = await LinkExportServer.hostFiles(tracks: [track], hostByServed: ["/.vol/1/2.flac": "/.vol/1/2"], substituting: 7)
+        #expect(probe.hosts == ["/.vol/1/2.flac": "/.vol/1/2"])
+        #expect(probe.substituted == "/.vol/1/2")
+        #expect(await LinkExportServer.hostFiles(tracks: [track], hostByServed: [:], substituting: 7).substituted == "/.vol/1/2.flac")
+        #expect(await LinkExportServer.hostFiles(tracks: [track], hostByServed: [:], substituting: 8).substituted == nil)
+    }
+
     @Test func 공개_API의_경로_검사도_민감한_폴더와_상위_폴더를_거부한다() {
         let protected = ["/fixture/librarydata", "/fixture/rekordbox"]
         for path in ["/Users/demo/Library/Pioneer/one.wav", "/fixture/rekordbox/share/two.mp3",
@@ -95,6 +107,11 @@ struct LinkExportSubstituteTests {
         let served = try #require(files.tracks.first)
         #expect(LinkExportServer.exportRoots(trackPaths: [served.path]).isEmpty)
         #expect(files.originalByAlias == [served.path: song])
+        // 플레이어에게는 원본 확장자를 붙인 이름을 보인다. 그 이름은 이 Mac에 없고 DJLinkKit이 사본으로 잇는다(#433)
+        #expect(files.servedByAlias == [served.path: served.path + ".mp3"])
+        #expect(!fm.fileExists(atPath: served.path + ".mp3"))
+        #expect(files.servedTracks.map(\.path) == [served.path + ".mp3"])
+        #expect(files.hostByServed == [served.path + ".mp3": served.path])
         #expect(try Data(contentsOf: URL(fileURLWithPath: served.path)) == Data("/music/song.mp3".utf8))
         let catalog = URL(fileURLWithPath: files.directory)
         #expect(try Data(contentsOf: catalog.appending(path: served.analysisPath)) == Data(analysis.utf8))

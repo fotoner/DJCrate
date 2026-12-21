@@ -263,11 +263,14 @@ public final class LinkExportServer: Sendable {
             guard let address = try? LinkAddress(peer), let interface = interface(toward: address) else {
                 throw LinkExportError.noInterface(peer: peer)
             }
-            let library = library(tracks: files.tracks, playlists: playlists)
+            // 플레이어에게는 확장자를 붙인 이름을 보이고, 실제 파일은 세션 사본을 준다(#433)
+            let served = files.servedTracks
+            let library = library(tracks: served, playlists: playlists)
             var names = StrColumn()
             for track in files.tracks { names.push(((files.originalByAlias[track.path] ?? "") as NSString).lastPathComponent) }
             library.file_name = names
-            let source = ExportSource(library: library, shareRoot: files.directory, tracks: files.tracks, onHistory: onHistory)
+            let source = ExportSource(library: library, shareRoot: files.directory, tracks: served, hostFiles: files.hostByServed,
+                                      onHistory: onHistory)
             let announcements = RecentAnnouncements.recent()
             try beforeBind()
             do {
@@ -435,6 +438,18 @@ public final class LinkExportServer: Sendable {
         return paths.indices.filter { paths[$0] == paths[row] && ids.indices.contains($0) }.map { ($0, String(ids[$0])) }
     }
 
+    /// 보이는 이름 → 사본 매핑을 단 소스에서 각 곡의 이 Mac 파일과, 그 곡을 바꿔 끼울 때 NFS에서 찾을 원본을 돌려준다.
+    /// 원본은 보이는 이름이 아니라 사본이어야 `redirect_file`이 노드를 찾는다(#433). 시험이 DJLinkKit 없이 본다
+    static func hostFiles(tracks: [LinkExportTrack], hostByServed: [String: String],
+                          substituting trackID: UInt32) async -> (hosts: [String: String], substituted: String?) {
+        await Task { @DJLinkActor in
+            let source = ExportSource(library: library(tracks: tracks, playlists: []), shareRoot: "/", tracks: tracks,
+                                      hostFiles: hostByServed, onHistory: { _ in })
+            let hosts = Dictionary(tracks.map { ($0.path, source.host_file($0.path)) }, uniquingKeysWith: { first, _ in first })
+            return (hosts, source.substitute(trackID: trackID, fileType: 11, size: 1))
+        }.value
+    }
+
     /// 서버를 띄울 때 NFS가 여는 폴더: 곡 경로의 앞 세 단계(그 아래에 무엇이 더 있을 때만). DJLinkKit `Files.exports`와 같은 규칙이다.
     /// 띄운 뒤에는 늘지 않는다(#287)
     static func exportRoots(trackPaths: [String]) -> Set<String> {
@@ -488,14 +503,18 @@ public final class LinkExportServer: Sendable {
 private final class ExportSource: Source {
     private var snapshot: Library
     private let root: String
+    /// 플레이어에게 보이는 곡 경로 → 이 Mac에서 읽을 세션 사본
+    private let hostFiles: [String: String]
     private var details: [String: DJLinkExportModel.TrackDetails]
     private let onHistory: @Sendable (LinkExportHistoryEvent) -> Void
     /// 서버가 연 재생 기록 번호(서버를 띄운 동안 하나)
     private var historySession: UInt32 = 0
 
-    init(library: Library, shareRoot: String, tracks: [LinkExportTrack], onHistory: @escaping @Sendable (LinkExportHistoryEvent) -> Void) {
+    init(library: Library, shareRoot: String, tracks: [LinkExportTrack], hostFiles: [String: String],
+         onHistory: @escaping @Sendable (LinkExportHistoryEvent) -> Void) {
         snapshot = library
         root = shareRoot
+        self.hostFiles = hostFiles
         self.onHistory = onHistory
         var details: [String: DJLinkExportModel.TrackDetails] = [:]
         for (row, track) in tracks.enumerated() {
@@ -511,6 +530,7 @@ private final class ExportSource: Source {
     }
 
     func library() -> Library? { snapshot }
+    func host_file(_ path: String) -> String { hostFiles[path] ?? path }
 
     /// 그 곡의 경로·형식만 바꾼 새 라이브러리로 바꿔 끼운다(CDJ 탐색 기억은 라이브러리 단위라 새로 읽힌다)
     /// 그 곡의 큐 목록을 바꾼다(DJCrate에서 고친 큐, #281)
@@ -523,7 +543,7 @@ private final class ExportSource: Source {
         })
     }
 
-    /// - Returns: 바꾸기 전 원본 경로. 그 곡이 없으면 nil
+    /// - Returns: 바꾸기 전 원본의 이 Mac 파일(NFS가 등록한 사본). 그 곡이 없으면 nil
     @discardableResult
     func substitute(trackID: UInt32, fileType: UInt8, size: UInt64) -> String? {
         let current = snapshot
@@ -542,7 +562,7 @@ private final class ExportSource: Source {
             details[target.id] = detail
         }
         snapshot = next
-        return original
+        return host_file(original)
     }
 
     /// 재생 목록만 바꾼 새 라이브러리로 바꿔 끼운다(재생 기록 나무는 함께 옮긴다)
