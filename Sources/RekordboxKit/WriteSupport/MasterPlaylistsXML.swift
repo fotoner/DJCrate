@@ -88,15 +88,25 @@ public struct MasterPlaylistsXML: Sendable, Equatable {
         }
     }
 
-    /// 줄 끝까지 포함한 줄들(합치면 원문 그대로)
+    /// 줄 끝까지 포함한 줄들(합치면 원문 그대로). UTF-8 바이트 스캔으로 그래핌 클러스터 순회를 피한다.
     private var lines: [Line] {
         var result: [Line] = []
-        var current = ""
-        for character in text {
-            current.append(character)
-            if character == "\n" || character == "\r\n" { result.append(Line(text: current)); current = "" }
+        let utf8 = text.utf8
+        var start = utf8.startIndex
+        var i = start
+        while i < utf8.endIndex {
+            if utf8[i] == 0x0A { // '\n' (CRLF도 '\n'이 줄 끝이라 그대로 묶인다)
+                let next = utf8.index(after: i)
+                result.append(Line(text: String(text[start..<next])))
+                start = next
+                i = next
+            } else {
+                i = utf8.index(after: i)
+            }
         }
-        if !current.isEmpty { result.append(Line(text: current)) }
+        if start < utf8.endIndex {
+            result.append(Line(text: String(text[start..<utf8.endIndex])))
+        }
         return result
     }
 

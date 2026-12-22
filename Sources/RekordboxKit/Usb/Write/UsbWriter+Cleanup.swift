@@ -9,8 +9,21 @@ extension UsbWriteRun {
         try checkRekordbox()
         try ensureSameVolume()
         emit(.cleanup, total: changes.removals.count, cancellable: false)
+        var removalIndex: [String: Int] = [:]
+        removalIndex.reserveCapacity(journal.removals.count)
+        for (i, item) in journal.removals.enumerated() where removalIndex[item.path] == nil {
+            removalIndex[item.path] = i
+        }
+        func setRemovalFast(_ path: String, _ state: UsbJournal.RemovalState, reason: UsbJournal.SkipReason? = nil) {
+            guard let index = removalIndex[path] else { return }
+            journal.removals[index].state = state
+            journal.removals[index].reason = reason
+        }
         for group in Self.removalGroups(changes.removals) {
-            let pending = group.filter { removal in journal.removals.first { $0.path == removal.path }?.state == .pending }
+            let pending = group.filter { removal in
+                guard let idx = removalIndex[removal.path] else { return false }
+                return journal.removals[idx].state == .pending
+            }
             guard !pending.isEmpty else { continue }
             var skip: UsbJournal.SkipReason?
             var present: [UsbFileRemoval] = []
@@ -18,7 +31,7 @@ extension UsbWriteRun {
                 try ensureMounted()
                 guard try fs.stat(usb(removal.path)) != nil else {
                     // 이미 없다(지난 회복이 지웠거나 기기가 지움)
-                    setRemoval(removal.path, .removed)
+                    setRemovalFast(removal.path, .removed)
                     continue
                 }
                 if let reason = try skipReason(removal) {
@@ -28,7 +41,7 @@ extension UsbWriteRun {
                 }
             }
             if let skip {
-                for removal in pending { setRemoval(removal.path, .skipped, reason: skip) }
+                for removal in pending { setRemovalFast(removal.path, .skipped, reason: skip) }
                 report.notes.append(Self.skipNote(skip, path: pending[0].path))
                 try saveJournal()
                 continue
@@ -36,7 +49,7 @@ extension UsbWriteRun {
             for removal in present {
                 try ensureMounted()
                 try fs.remove(usb(removal.path))
-                setRemoval(removal.path, .removed)
+                setRemovalFast(removal.path, .removed)
                 try saveJournal()
                 try removeExactAppleDouble(parent: UsbPath.parent(removal.path), name: UsbPath.name(removal.path))
                 report.filesRemoved += 1

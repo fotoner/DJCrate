@@ -173,11 +173,20 @@ public enum PdbWriter {
     /// 분류를 순서대로, 분류마다 그 태그를 순서대로. 분류가 없는 태그는 끝에 (부모, 순서, id) 순
     static func orderedTags(_ tags: [UsbMyTag]) -> [UsbMyTag] {
         let bySequence: (UsbMyTag, UsbMyTag) -> Bool = { ($0.sequenceNo, $0.id) < ($1.sequenceNo, $1.id) }
+        var categories: [UsbMyTag] = []
+        var byParent: [Int64: [UsbMyTag]] = [:]
+        for tag in tags {
+            if tag.isCategory { categories.append(tag) }
+            else { byParent[tag.parentID, default: []].append(tag) }
+        }
         var result: [UsbMyTag] = [], placed: Set<Int64> = []
-        for category in tags.filter(\.isCategory).sorted(by: bySequence) where placed.insert(category.id).inserted {
+        result.reserveCapacity(tags.count)
+        for category in categories.sorted(by: bySequence) where placed.insert(category.id).inserted {
             result.append(category)
-            for tag in tags.filter({ !$0.isCategory && $0.parentID == category.id }).sorted(by: bySequence) where placed.insert(tag.id).inserted {
-                result.append(tag)
+            if let children = byParent[category.id] {
+                for tag in children.sorted(by: bySequence) where placed.insert(tag.id).inserted {
+                    result.append(tag)
+                }
             }
         }
         let rest = tags.filter { !placed.contains($0.id) }.sorted { ($0.parentID, $0.sequenceNo, $0.id) < ($1.parentID, $1.sequenceNo, $1.id) }
@@ -289,20 +298,28 @@ public enum PdbWriter {
     /// 다시 쓰면 철자가 바뀌는 문자열(NFC가 아닌 이름·제목)이 있는지. USB에서 읽은 Device Library 모델에 주면
     /// rekordbox가 NFD로 쓴 이름이 남아 있는지를 알려 준다(편집이 그 USB의 Device Library를 다시 만들어 고치게, `UsbEditSource`)
     public static func needsNFC(_ model: UsbLibrary) -> Bool {
-        var copy = model, found = false
-        mapText(&copy) { value in
-            if !found, UsbNameSpelling.changesUnderNFC(value) { found = true }
-            return value
+        for track in model.tracks {
+            if UsbNameSpelling.changesUnderNFC(track.lyricist)
+                || UsbNameSpelling.changesUnderNFC(track.subtitle)
+                || UsbNameSpelling.changesUnderNFC(track.comment)
+                || UsbNameSpelling.changesUnderNFC(track.title) {
+                return true
+            }
         }
-        return found
+        for table in [\UsbLibrary.artists, \.genres, \.keys, \.labels, \.colors] {
+            if model[keyPath: table].contains(where: { UsbNameSpelling.changesUnderNFC($0.name) }) { return true }
+        }
+        if model.albums.contains(where: { UsbNameSpelling.changesUnderNFC($0.name) }) { return true }
+        if model.playlists.contains(where: { UsbNameSpelling.changesUnderNFC($0.name) }) { return true }
+        if model.myTags.contains(where: { UsbNameSpelling.changesUnderNFC($0.name) }) { return true }
+        if model.menuItems.contains(where: { UsbNameSpelling.changesUnderNFC($0.name) }) { return true }
+        return false
     }
 
     /// 오늘(이 Mac의 시간대) "YYYY-MM-DD"
     static func today() -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: Date())
+        let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: Date())
+        let y = parts.year ?? 0, m = parts.month ?? 0, d = parts.day ?? 0
+        return String(format: "%04d-%02d-%02d", y, m, d)
     }
 }

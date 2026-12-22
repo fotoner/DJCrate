@@ -12,23 +12,26 @@ struct PlaylistCommands: View {
         return !store.playlists.isEditBlocked
     }
 
-    private var tracks: [TrackRow] { store?.selectedRows.filter { !$0.isStaged } ?? [] }
-
     var body: some View {
+        let isEnabled = enabled
+        let hasTracks = isEnabled && (store?.hasSelectedLibraryTracks == true)
         Button(.ui("새 재생 목록")) { store?.playlists.createPlaylist(isFolder: false) }
             .keyboardShortcut("n", modifiers: .command)
-            .disabled(!enabled)
+            .disabled(!isEnabled)
         Button(.ui("새 폴더")) { store?.playlists.createPlaylist(isFolder: true) }
             .keyboardShortcut("n", modifiers: [.command, .shift])
-            .disabled(!enabled)
-        Button(.ui("고른 곡으로 새 재생 목록")) { store?.playlists.createPlaylist(isFolder: false, tracks: tracks) }
+            .disabled(!isEnabled)
+        Button(.ui("고른 곡으로 새 재생 목록")) {
+            let tracks = store?.selectedRows.filter { !$0.isStaged } ?? []
+            store?.playlists.createPlaylist(isFolder: false, tracks: tracks)
+        }
             .keyboardShortcut("n", modifiers: [.command, .option])
-            .disabled(!enabled || tracks.isEmpty)
+            .disabled(!hasTracks)
         Divider()
         if let last = store?.playlists.lastUsedPlaylist {
             Button(.ui("‘\(last.name)’에 넣기")) { store?.playlists.addSelectionToLastPlaylist() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(!enabled || tracks.isEmpty)
+                .disabled(!hasTracks)
         } else {
             Button(.ui("마지막에 쓴 목록에 넣기")) {}
                 .keyboardShortcut("p", modifiers: [.command, .shift])
@@ -36,15 +39,15 @@ struct PlaylistCommands: View {
         }
         Button(.ui("재생 목록에 넣기…")) { store?.playlists.openPlaylistPicker() }
             .keyboardShortcut("p", modifiers: [.command, .option])
-            .disabled(!enabled || tracks.isEmpty)
+            .disabled(!hasTracks)
         Button(.ui("이 목록에서 빼기")) { store?.playlists.removeSelectedFromPlaylist() }
-            .disabled(!enabled || store?.playlists.editablePlaylistID == nil || tracks.isEmpty)
+            .disabled(!hasTracks || store?.playlists.editablePlaylistID == nil)
         Divider()
         Button(.ui("재생 목록 편집 버리기")) { if let store { PlaylistPanels.discardAll(store: store) } }
-            .disabled(!enabled || store?.playlists.hasPlaylistDrafts != true)
+            .disabled(!isEnabled || store?.playlists.hasPlaylistDrafts != true)
         if let store, store.playlists.blockedPlaylistEditCount > 0 {
             Button(.ui("재생 목록 현재값 가져오기…")) { reflection?.startPlaylistRecovery() }
-                .disabled(!enabled)
+                .disabled(!isEnabled)
         }
     }
 }

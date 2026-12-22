@@ -24,32 +24,42 @@ struct ListHeaderLayout: Layout {
         func body(content: Content) -> some View { content.layoutValue(key: RoleKey.self, value: role) }
     }
 
-    private func views(_ subviews: Subviews) -> [Role: LayoutSubview] {
+    struct Cache {
+        var ladder: [(total: CGFloat, widths: [Role: CGFloat])] = []
+        var idealTotal: CGFloat = 0
+        var roleIndices: [Role: Int] = [:]
+    }
+
+    func makeCache(subviews: Subviews) -> Cache {
+        var cache = Cache()
+        updateCache(&cache, subviews: subviews)
+        return cache
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
         var found: [Role: LayoutSubview] = [:]
-        for subview in subviews { if let role = subview[RoleKey.self] { found[role] = subview } }
-        return found
-    }
-
-    private func width(_ view: LayoutSubview?, _ proposal: CGFloat?) -> CGFloat {
-        view?.sizeThatFits(ProposedViewSize(width: proposal, height: nil)).width ?? 0
-    }
-
-    /// 폭 `limit` 안에 드는 가장 앞 단계의 자리 폭. 어느 단계도 안 들면 마지막 단계(넘친다)
-    private func widths(limit: CGFloat, _ views: [Role: LayoutSubview]) -> [Role: CGFloat] {
-        let filter = width(views[.filter], nil), menu = width(views[.menu], nil), mode = width(views[.mode], nil)
-        let searchWide = width(views[.search], nil), searchNarrow = width(views[.search], ListSearchField.narrowWidth)
-        let searchLeast = width(views[.search], 0)
-        // 칩은 (전부, 하나로 줄임, 숨김) 세 모양이다. 하나로 줄인 폭은 전부보다 1 좁게 제안해 알아낸다. 그 폭에도 안 들면(줄여도 안 좁아짐) 줄임 단계는 건너뛴다
-        let chipsAll = width(views[.chips], nil)
-        let chipsShrunk = chipsAll > 0 ? width(views[.chips], chipsAll - 1) : 0
-        let chipsOne = chipsShrunk > 0 ? chipsShrunk : chipsAll
-        let statusText = width(views[.status], nil)
-        let statusIcon = views[.status] == nil ? 0 : width(views[.status], max(statusText - 1, 0))
-        let primaryFull = width(views[.primary], nil), primaryShort = width(views[.primary], 0)
-        func rung(search: CGFloat, chips: CGFloat, status: CGFloat, primary: CGFloat) -> [Role: CGFloat] {
-            [.search: search, .filter: filter, .chips: chips, .status: status, .primary: primary, .menu: menu, .mode: mode]
+        var indices: [Role: Int] = [:]
+        for (i, subview) in subviews.enumerated() {
+            if let role = subview[RoleKey.self] {
+                found[role] = subview
+                indices[role] = i
+            }
         }
-        let ladder = [
+        let filter = width(found[.filter], nil), menu = width(found[.menu], nil), mode = width(found[.mode], nil)
+        let searchWide = width(found[.search], nil), searchNarrow = width(found[.search], ListSearchField.narrowWidth)
+        let searchLeast = width(found[.search], 0)
+        // 칩은 (전부, 하나로 줄임, 숨김) 세 모양이다. 하나로 줄인 폭은 전부보다 1 좁게 제안해 알아낸다. 그 폭에도 안 들면(줄여도 안 좁아짐) 줄임 단계는 건너뛴다
+        let chipsAll = width(found[.chips], nil)
+        let chipsShrunk = chipsAll > 0 ? width(found[.chips], chipsAll - 1) : 0
+        let chipsOne = chipsShrunk > 0 ? chipsShrunk : chipsAll
+        let statusText = width(found[.status], nil)
+        let statusIcon = found[.status] == nil ? 0 : width(found[.status], max(statusText - 1, 0))
+        let primaryFull = width(found[.primary], nil), primaryShort = width(found[.primary], 0)
+        func rung(search: CGFloat, chips: CGFloat, status: CGFloat, primary: CGFloat) -> (CGFloat, [Role: CGFloat]) {
+            let map: [Role: CGFloat] = [.search: search, .filter: filter, .chips: chips, .status: status, .primary: primary, .menu: menu, .mode: mode]
+            return (total(map), map)
+        }
+        cache.ladder = [
             rung(search: searchWide, chips: chipsAll, status: statusText, primary: primaryFull),
             rung(search: searchWide, chips: chipsOne, status: statusText, primary: primaryFull),
             rung(search: searchWide, chips: chipsOne, status: statusIcon, primary: primaryFull),
@@ -58,7 +68,12 @@ struct ListHeaderLayout: Layout {
             rung(search: searchLeast, chips: chipsOne, status: statusIcon, primary: primaryShort),
             rung(search: searchLeast, chips: 0, status: statusIcon, primary: primaryShort),
         ]
-        return ladder.first { total($0) <= limit + 0.01 } ?? ladder[ladder.count - 1]
+        cache.idealTotal = cache.ladder.first?.total ?? 0
+        cache.roleIndices = indices
+    }
+
+    private func width(_ view: LayoutSubview?, _ proposal: CGFloat?) -> CGFloat {
+        view?.sizeThatFits(ProposedViewSize(width: proposal, height: nil)).width ?? 0
     }
 
     private func total(_ widths: [Role: CGFloat]) -> CGFloat {
@@ -66,21 +81,18 @@ struct ListHeaderLayout: Layout {
         return present.reduce(0, +) + CGFloat(max(present.count - 1, 0)) * Self.spacing
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
-        let found = views(subviews)
-        let ideal = widths(limit: .infinity, found)
-        return CGSize(width: proposal.width ?? total(ideal), height: proposal.height ?? ListHeaderBar.height)
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        CGSize(width: proposal.width ?? cache.idealTotal, height: proposal.height ?? ListHeaderBar.height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
-        let found = views(subviews)
-        let chosen = widths(limit: bounds.width, found)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let chosen = (cache.ladder.first { $0.total <= bounds.width + 0.01 } ?? cache.ladder.last)?.widths ?? [:]
         func place(_ roles: [Role], from start: CGFloat) -> CGFloat {
             var x = start
             for role in roles {
-                guard let view = found[role] else { continue }
+                guard let idx = cache.roleIndices[role], idx < subviews.count else { continue }
                 let width = chosen[role] ?? 0
-                view.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: width, height: bounds.height))
+                subviews[idx].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: width, height: bounds.height))
                 if width > 0 { x += width + Self.spacing }
             }
             return x

@@ -1030,15 +1030,23 @@ def main(arguments):
     if arguments and not quiet:
         print("사용: python3 scripts/test-harness.py [--quiet]")
         return 2
-    failures = 0
-    for name, function, case_arguments in CASES:
+    import concurrent.futures
+
+    def run_case(entry):
+        name, function, case_arguments = entry
         try:
             function(*case_arguments)
-            if not quiet:
-                print(f"✔ {name}")
+            return (0, None if quiet else f"✔ {name}")
         except (AssertionError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-            failures += 1
-            print(f"✘ {name}: {error}")
+            return (1, f"✘ {name}: {error}")
+
+    failures = 0
+    workers = min(len(CASES), max(2, os.cpu_count() or 4))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for failed, line in pool.map(run_case, CASES):
+            failures += failed
+            if line is not None:
+                print(line)
     print(f"하네스 시험: {len(CASES)}개 중 {len(CASES) - failures}개 통과")
     return 1 if failures else 0
 

@@ -116,9 +116,13 @@ def package_targets():
             raise PlanError("swift package dump-package 실패: " + result.stderr.strip()[-300:])
         data = json.loads(result.stdout)
         CACHE.mkdir(parents=True, exist_ok=True)
+        # test-check.py가 이 스크립트를 병렬로 띄운다: 지금 키의 파일은 지우지 않고, 다 쓴 파일로만 바꿔 넣는다.
         for old in CACHE.glob("package-*.json"):
-            old.unlink()
-        cached.write_text(json.dumps(data))
+            if old != cached:
+                old.unlink(missing_ok=True)
+        partial = CACHE / f"{cached.name}.{os.getpid()}.tmp"
+        partial.write_text(json.dumps(data))
+        os.replace(partial, cached)
     targets = {}
     for target in data["targets"]:
         kind = target["type"]

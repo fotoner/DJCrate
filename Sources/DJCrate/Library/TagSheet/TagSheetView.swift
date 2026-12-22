@@ -82,7 +82,8 @@ struct SheetColumn {
     static let autosaveName = "djc.tagSheet.v4"
 
     /// 열 이름(identifier)으로 열 정의를 찾는다. 화면 위치로 찾지 않는다: 저장된 배치를 되살리거나 사용자가 열을 옮기면 위치가 `all` 순서와 다르다.
-    static func spec(id: String) -> SheetColumn? { all.first { $0.id == id } }
+    private static let byID: [String: SheetColumn] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+    static func spec(id: String) -> SheetColumn? { byID[id] }
 
     /// 앨범아트 열: 보기만 한다. 칸을 고르거나 복사하는 자리에 들지 않는다.
     static let artworkID = "thumb"

@@ -33,11 +33,11 @@ struct PlaylistSection: View {
     @Bindable var store: LibraryStore
     /// 폴더 펼침·이름 바꾸기(조립 지점이 한 번 만든 화면 모델)
     let sidebar: PlaylistSidebarModel
-    /// 펼침 설정은 사이드바 본문이 아니라 여기서 든다(`@AppStorage`를 든 뷰는 부모가 다시 계산될 때마다 본문이 새로 계산된다, #141).
-    @AppStorage(SettingKeys.sidebarPlaylistsExpanded.name, store: ViewPreferences.store) private var isExpanded = SettingKeys.sidebarPlaylistsExpanded.defaultValue
+    /// 펼침 설정은 이름에 점이 들어 `@AppStorage` 대신 `ObservedSetting`으로 둔다(다른 설정·창 프레임 저장 때 300개 목록 재비교 방지, #138).
+    @State private var playlistsExpanded = ObservedSetting(SettingKeys.sidebarPlaylistsExpanded)
 
     var body: some View {
-        Section(isExpanded: $isExpanded) {
+        Section(isExpanded: Binding(get: { playlistsExpanded.value }, set: { playlistsExpanded.value = $0 })) {
             ForEach(store.playlists.playlistTree) { node in
                 PlaylistTreeRow(store: store, sidebar: sidebar, node: node)
             }
@@ -72,7 +72,7 @@ struct PlaylistSection: View {
             }
         }
         .onChange(of: sidebar.renamingPlaylistID) { _, id in
-            if id != nil { isExpanded = true }
+            if id != nil { playlistsExpanded.value = true }
         }
     }
 }

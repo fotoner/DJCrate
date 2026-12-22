@@ -713,7 +713,11 @@ if [[ "$mode" == changed ]]; then
             run_stage "디버그·테스트 빌드(커버리지 계측)" debug-build swift build --build-tests --enable-code-coverage ;;
     esac
     if [[ "$checks" == *" translations "* ]]; then
-        run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage
+        if [[ "$plan_scope" == tests || "$plan_scope" == build ]]; then
+            run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage --skip-build
+        else
+            run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage
+        fi
     fi
     if [[ "$checks" == *" write-coverage "* ]]; then
         run_stage "쓰기 그룹 커버리지(목표 80%)" coverage coverage write ${=plan_targets}
@@ -759,7 +763,7 @@ fi
 # 나눈 실행도 두 러너가 모든 시험 번들을 빌드한다(위 디버그·테스트 빌드): swift test는 고르지 않은 번들도 열어 본다(HAR-44).
 if [[ ( "$mode" == full || "$mode" == coverage ) && -n "$shard" ]]; then
     if [[ "$shard" == a ]]; then
-        run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage
+        run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage --skip-build
     fi
     fresh_profile
     if [[ "$shard" == a ]]; then
@@ -770,7 +774,7 @@ if [[ ( "$mode" == full || "$mode" == coverage ) && -n "$shard" ]]; then
     run_stage "필터 결과(1개 이상 완료)" filter-result require_filtered_tests
     run_stage "프로파일 남기기(러너 $shard)" keep-profile keep_profile
 elif [[ "$mode" == full || "$mode" == coverage ]]; then
-    run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage
+    run_stage "번역(en·ja 누락·안 쓰는 문구·자리표시자)" translations swift scripts/i18n.swift check --enable-code-coverage --skip-build
     fresh_profile
     run_stage "전체 테스트 실행·프로파일 수집(빌드 생략)" test swift test --skip-build --enable-code-coverage
     run_stage "커버리지 보고·목표 검사" coverage coverage

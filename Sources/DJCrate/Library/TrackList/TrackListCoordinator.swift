@@ -134,7 +134,11 @@ final class TrackListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDe
             let ids = rows.map(\.id)
             let reordered = ids != rowIDs
             self.rows = rows
-            largestRowIndex = max(rows.count, rows.compactMap { $0.historyTrackNumber ?? $0.playlistTrackNumber }.max() ?? 0)
+            var maxIdx = rows.count
+            for row in rows {
+                if let n = row.historyTrackNumber ?? row.playlistTrackNumber, n > maxIdx { maxIdx = n }
+            }
+            largestRowIndex = maxIdx
             rowIDs = ids
             self.edited = edited
             if reordered {

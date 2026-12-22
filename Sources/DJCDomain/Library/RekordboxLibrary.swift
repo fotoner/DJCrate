@@ -16,8 +16,8 @@ public struct RekordboxLibrary: Sendable {
     /// rekordbox 곡 색 목록(`djmdColor`의 살아 있는 줄, `SortKey` 순서, #65). 읽지 못했으면 비어 있다(앱은 rekordbox 기본 여덟 색을 쓴다).
     public var colors: [TrackColor] = []
 
-    /// 실제 컬렉션. 제안·커버리지·백로그 집계는 이것만 대상으로 한다.
-    public var tracks: [Track] { allTracks.filter { !$0.isDeleted } }
+    /// 실제 컬렉션. 제안·커버리지·백로그 집계는 이것만 대상으로 한다(초기화 때 한 번만 거른다).
+    public let tracks: [Track]
 
     public func cues(for track: Track) -> [Cue] { cuesByContent[track.id] ?? [] }
 
@@ -26,6 +26,7 @@ public struct RekordboxLibrary: Sendable {
     public init(allTracks: [Track], cues: [Cue], playCounts: [String: Int], playlists: [RekordboxPlaylist] = [],
                 histories: [RekordboxHistory] = []) {
         self.allTracks = allTracks
+        self.tracks = allTracks.filter { !$0.isDeleted }
         self.cues = cues
         self.playCounts = playCounts
         self.playlists = playlists

@@ -4,12 +4,16 @@ import Testing
 
 @Suite("덱 — 이전·다음 곡")
 struct DeckTrackNavigationTests {
-    private func row(_ id: String, uuid: String? = nil, streaming: Bool = false) -> TrackRow {
+    private static func makeRow(_ id: String, uuid: String? = nil, streaming: Bool = false) -> TrackRow {
         let track = Track(id: id, uuid: uuid ?? id, title: id, artist: nil, album: nil, albumArtist: nil,
                           genre: nil, composer: nil, releaseYear: nil, trackNumber: nil, key: nil, bpm: nil,
                           lengthSeconds: 180, folderPath: streaming ? "stream:\(id)" : "/synthetic/\(id).wav",
                           comment: "", importedOn: nil, analysisDataPath: nil, imagePath: nil, isDeleted: false)
         return TrackRow(track: track, cues: [], playCount: 0)
+    }
+
+    private func row(_ id: String, uuid: String? = nil, streaming: Bool = false) -> TrackRow {
+        Self.makeRow(id, uuid: uuid, streaming: streaming)
     }
 
     @Test(arguments: ["a", "b", "c"])
@@ -86,9 +90,11 @@ struct DeckTrackNavigationTests {
         }
     }
 
+    private static let largeRows: [TrackRow] = (0..<50_000).map { makeRow(String($0), streaming: $0.isMultiple(of: 10)) }
+
     @Test(arguments: ["missing", "2", "49999"])
     func 합성_대목록을_최대_한번_읽어_양쪽을_구한다(current: String) {
-        let rows = (0..<50_000).map { row(String($0), streaming: $0.isMultiple(of: 10)) }
+        let rows = Self.largeRows
         let oldCounter = Counter(), counter = Counter()
         let expected = legacyAdjacentRows(in: CountedRows(rows: rows, counter: oldCounter), currentUUID: current)
         let result = DeckTrackNavigation.adjacentRows(in: CountedRows(rows: rows, counter: counter), currentUUID: current)

@@ -153,6 +153,15 @@ final class SheetCell: NSTableCellView {
         updateColors()
     }
 
+    /// 커서·선택 이동 때 셀을 파괴·재생성(`reloadData`)하지 않고 선택·활성 표시만 제자리에서 바꾼다.
+    func setSelection(selected: Bool, active: Bool) {
+        guard self.selected != selected || self.active != active else { return }
+        self.selected = selected
+        self.active = active
+        updateAccessibilityValue()
+        updateColors()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         updateColors()

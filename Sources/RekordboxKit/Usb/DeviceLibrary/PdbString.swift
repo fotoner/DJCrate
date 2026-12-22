@@ -6,36 +6,44 @@ public enum PdbStringDecoder {
     /// (그 밖의 칸에서 `90 … 00 03`은 첫 글자 아래 바이트가 3인 UTF-16이다. 그래서 기본은 거짓).
     /// 모르는 첫 바이트·행 밖으로 나가는 길이·잘못된 글자는 `UsbError.readFailed`.
     public static func decode(_ row: Data, at offset: Int, isrcAllowed: Bool = false) throws -> (value: String, kind: PdbStringKind, byteLength: Int) {
-        let bytes = [UInt8](row)
-        guard offset >= 0, offset < bytes.count else { throw failure("offset \(offset) outside row \(bytes.count)") }
-        let first = bytes[offset]
-        if first & 1 == 1 {
-            let length = Int(first >> 1) - 1
-            guard length >= 0 else { throw failure("short ASCII header 0x01") }
-            guard offset + 1 + length <= bytes.count else { throw failure("short ASCII past row end") }
-            let body = bytes[(offset + 1)..<(offset + 1 + length)]
-            guard body.allSatisfy({ $0 < 0x80 }) else { throw failure("short ASCII has non-ASCII byte") }
-            return (String(decoding: body, as: UTF8.self), .shortASCII, 1 + length)
+        try row.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard offset >= 0, offset < bytes.count else { throw failure("offset \(offset) outside row \(bytes.count)") }
+            let first = bytes[offset]
+            if first & 1 == 1 {
+                let length = Int(first >> 1) - 1
+                guard length >= 0 else { throw failure("short ASCII header 0x01") }
+                guard offset + 1 + length <= bytes.count else { throw failure("short ASCII past row end") }
+                let body = UnsafeBufferPointer(rebasing: bytes[(offset + 1)..<(offset + 1 + length)])
+                guard body.allSatisfy({ $0 < 0x80 }) else { throw failure("short ASCII has non-ASCII byte") }
+                return (String(decoding: body, as: UTF8.self), .shortASCII, 1 + length)
+            }
+            guard first == 0x40 || first == 0x90 else { throw failure(String(format: "unknown string byte 0x%02X", first)) }
+            guard offset + 4 <= bytes.count else { throw failure("long string header past row end") }
+            let length = Int(bytes[offset + 1]) | Int(bytes[offset + 2]) << 8
+            guard length >= 4, offset + length <= bytes.count else { throw failure("long string length \(length) past row end") }
+            let bodyStart = offset + 4, bodyCount = length - 4
+            let body = UnsafeBufferPointer(rebasing: bytes[bodyStart..<(bodyStart + bodyCount)])
+            if first == 0x40 {
+                guard body.allSatisfy({ $0 < 0x80 }) else { throw failure("long ASCII has non-ASCII byte") }
+                return (String(decoding: body, as: UTF8.self), .longASCII, length)
+            }
+            if isrcAllowed, bodyCount > 0, body[0] == 0x03 {
+                guard bodyCount >= 2, body[bodyCount - 1] == 0x00 else { throw failure("ISRC string without terminator") }
+                let text = UnsafeBufferPointer(rebasing: body[1..<(bodyCount - 1)])
+                guard text.allSatisfy({ $0 < 0x80 }) else { throw failure("ISRC has non-ASCII byte") }
+                return (String(decoding: text, as: UTF8.self), .isrc, length)
+            }
+            guard bodyCount % 2 == 0 else { throw failure("UTF-16 string has odd length") }
+            let unitCount = bodyCount / 2
+            var units: [UInt16] = []
+            units.reserveCapacity(unitCount)
+            for i in 0..<unitCount {
+                units.append(UInt16(body[i * 2]) | UInt16(body[i * 2 + 1]) << 8)
+            }
+            guard let value = String(validating: units, as: UTF16.self) else { throw failure("invalid UTF-16") }
+            return (value, .utf16LE, length)
         }
-        guard first == 0x40 || first == 0x90 else { throw failure(String(format: "unknown string byte 0x%02X", first)) }
-        guard offset + 4 <= bytes.count else { throw failure("long string header past row end") }
-        let length = Int(bytes[offset + 1]) | Int(bytes[offset + 2]) << 8
-        guard length >= 4, offset + length <= bytes.count else { throw failure("long string length \(length) past row end") }
-        let body = Array(bytes[(offset + 4)..<(offset + length)])
-        if first == 0x40 {
-            guard body.allSatisfy({ $0 < 0x80 }) else { throw failure("long ASCII has non-ASCII byte") }
-            return (String(decoding: body, as: UTF8.self), .longASCII, length)
-        }
-        if isrcAllowed, body.first == 0x03 {
-            guard body.count >= 2, body.last == 0x00 else { throw failure("ISRC string without terminator") }
-            let text = body[1..<(body.count - 1)]
-            guard text.allSatisfy({ $0 < 0x80 }) else { throw failure("ISRC has non-ASCII byte") }
-            return (String(decoding: text, as: UTF8.self), .isrc, length)
-        }
-        guard body.count % 2 == 0 else { throw failure("UTF-16 string has odd length") }
-        let units = stride(from: 0, to: body.count, by: 2).map { UInt16(body[$0]) | UInt16(body[$0 + 1]) << 8 }
-        guard let value = String(validating: units, as: UTF16.self) else { throw failure("invalid UTF-16") }
-        return (value, .utf16LE, length)
     }
 
     static func failure(_ detail: String) -> UsbError {
@@ -75,11 +83,19 @@ public enum PdbStringEncoder {
 
     /// 늘 UTF-16LE(메뉴 이름처럼 ASCII여도 UTF-16인 칸)
     public static func encodeUTF16(_ value: String) -> Data {
-        var data = Data([0x90])
-        let length = 4 + value.utf16.count * 2
-        data.append(contentsOf: [UInt8(truncatingIfNeeded: length), UInt8(truncatingIfNeeded: length >> 8), 0])
-        for unit in value.utf16 { data.append(contentsOf: [UInt8(truncatingIfNeeded: unit), UInt8(truncatingIfNeeded: unit >> 8)]) }
-        return data
+        let utf16 = value.utf16
+        let length = 4 + utf16.count * 2
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(length)
+        bytes.append(0x90)
+        bytes.append(UInt8(truncatingIfNeeded: length))
+        bytes.append(UInt8(truncatingIfNeeded: length >> 8))
+        bytes.append(0)
+        for unit in utf16 {
+            bytes.append(UInt8(truncatingIfNeeded: unit))
+            bytes.append(UInt8(truncatingIfNeeded: unit >> 8))
+        }
+        return Data(bytes)
     }
 
     /// 트랙 ISRC 특수형: `90`, u16 길이 = 4 + 1 + k + 1, `00`, `03`, ASCII k, `00`

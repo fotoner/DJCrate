@@ -10,7 +10,22 @@ extension LibraryStore {
     }
 
     var selectedRows: [TrackRow] {
-        uniqueTracks(displayRows.filter { selection.contains($0.id) })
+        guard !selection.isEmpty else { return [] }
+        if selection.count == 1, let only = selection.first, let row = rowsByID[only], !row.isUsb {
+            // 단일 선택 빠른 길: displayRows 전체(3천 줄)를 훑지 않는다(재생 기록·iTunes 중복 행은 아래 일반 경로로).
+            if displayRows.first(where: { $0.id == only }) != nil { return [row] }
+            return []
+        }
+        return uniqueTracks(displayRows.filter { selection.contains($0.id) })
+    }
+
+    /// 고른 곡 중 추가한 곡·USB 곡이 아닌 라이브러리 곡이 하나라도 있는지(메뉴 활성화 판정용, 배열 할당 없이 첫 일치에서 멈춘다).
+    var hasSelectedLibraryTracks: Bool {
+        guard !selection.isEmpty else { return false }
+        for row in displayRows where selection.contains(row.id) {
+            if !row.isUsb && !row.isStaged { return true }
+        }
+        return false
     }
 
     /// 재생 기록의 반복 행을 함께 골라도 곡 편집·반영 대상은 한 번만 넘긴다(USB 곡은 뺀다).

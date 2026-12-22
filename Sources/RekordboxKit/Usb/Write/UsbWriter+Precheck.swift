@@ -34,6 +34,16 @@ extension UsbWriter {
         }
         var blocks: [UsbBlock] = []
         var blocked: Set<String> = []
+        var indexedNames: [String: [String: [String]]] = [:]
+        func lookup(_ dir: String) throws -> [String: [String]]? {
+            if let cached = indexedNames[dir] { return cached }
+            guard let listed = try names(dir) else { return nil }
+            var byKey: [String: [String]] = [:]
+            byKey.reserveCapacity(listed.count)
+            for item in listed { byKey[UsbLayout.collisionKey(item), default: []].append(item) }
+            indexedNames[dir] = byKey
+            return byKey
+        }
         func block(_ path: String) {
             guard blocked.insert(path).inserted else { return }
             blocks.append(UsbBlock(code: "destinationExists", scope: .file(path),
@@ -45,9 +55,9 @@ extension UsbWriter {
             for (index, component) in components.enumerated() {
                 let path = UsbPath.join(parent, component)
                 // 열지 않는 폴더는 열거하지 않는다. 부모가 새로 만들 폴더면 그 아래에는 충돌이 있을 수 없다
-                guard parent.isEmpty || !UsbLayout.isNeverRead(parent), let listed = try names(parent) else { break }
+                guard parent.isEmpty || !UsbLayout.isNeverRead(parent), let byKey = try lookup(parent) else { break }
                 let key = UsbLayout.collisionKey(component)
-                let matches = listed.filter { UsbLayout.collisionKey($0) == key }
+                let matches = byKey[key] ?? []
                 if index == components.count - 1 {
                     if !matches.isEmpty { block(target) }
                 } else if matches.isEmpty {

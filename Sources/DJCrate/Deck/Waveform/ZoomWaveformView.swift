@@ -10,6 +10,8 @@ final class WaveformScrollHandler {
     /// 파형 자리의 AppKit 뷰(창 좌표로 마우스가 파형 위인지 본다)
     weak var probe: NSView?
     weak var deck: DeckModel?
+    /// 호버 계산용 현재 폭(비관찰 속성: 창 크기 변경 시 ZoomWaveformView 이중 재계산 방지)
+    var width: CGFloat = 1
     private var monitor: Any?
     private var policy = WaveformScrollPolicy()
 
@@ -52,13 +54,14 @@ struct ZoomWaveformView: View {
     @State private var dragTrackUUID: String?
     /// 포인터 아래 대상(바뀔 때만 다시 그린다)
     @State private var hover = ZoomPointerTarget.empty
-    @State private var width: CGFloat = 1
     @State private var scroll = WaveformScrollHandler()
     /// 끄는 동안 핫큐 키(제스처가 키 이벤트를 삼켜 KeyRouter까지 오지 않는다, #133)
     @State private var hotCueKeys = DragHotCueKeys()
     @State private var pinchBase: Double?
     /// 해석한 글자(마디.박·큐 이름·칩)를 다음 프레임에도 쓴다(#139)
     @State private var texts = WaveformTextCache()
+    /// 3밴드 파형의 구간 최대값 트리 캐시(확대 파형에서 매 프레임 수만 샘플 스캔 방지)
+    @State private var bandPeaks = WaveformBandPathCache()
 
     /// `hover`: 처음 보일 포인터 아래 대상(미리 보기·캡처용)
     init(deck: DeckModel, hover: ZoomPointerTarget = .empty) {
@@ -91,8 +94,9 @@ struct ZoomWaveformView: View {
                 let xOf = { (t: Double) in CGFloat((t - start) / window) * geo.size.width }
 
                 let state = DrawState(deck, hover: hover, metrics: WaveformMetrics(scale: textScale))
+                let peaks = state.waveformColorMode == .threeBand ? state.waveform.map { bandPeaks.peakTrees(for: $0) } : nil
                 Canvas { context, size in
-                    PerfProbe.measureDraw { draw(context, size: size, state: state, texts: texts, start: start, window: window, xOf: xOf) }
+                    PerfProbe.measureDraw { draw(context, size: size, state: state, texts: texts, peaks: peaks, start: start, window: window, xOf: xOf) }
                 }
                 .contentShape(Rectangle())
                 .gesture(
@@ -157,11 +161,11 @@ struct ZoomWaveformView: View {
         }
         // 누르기 전에 무엇이 잡힐지 보인다: 포인터 모양을 바꾸고 큐 선은 굵게, 제안 배지는 밝게 그린다.
         // 매 프레임 다시 그리는 위 본문 밖에 두고, 위치는 이벤트 때 읽는다(재생 위치를 본문에서 읽지 않게).
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scroll.width = $0 }
         .onContinuousHover { phase in
             var target = ZoomPointerTarget.empty
             if case let .active(point) = phase {
-                let start = deck.currentTime - deck.zoomSeconds / 2, window = deck.zoomSeconds, width = width
+                let start = deck.currentTime - deck.zoomSeconds / 2, window = deck.zoomSeconds, width = scroll.width
                 target = pointerTarget(atX: point.x, xOf: { CGFloat(($0 - start) / window) * width })
             }
             if hover != target { hover = target }
@@ -198,25 +202,26 @@ struct ZoomWaveformView: View {
         return nil
     }
 
-    private func draw(_ context: GraphicsContext, size: CGSize, state: DrawState, texts: WaveformTextCache, start: Double, window: Double, xOf: (Double) -> CGFloat) {
+    private func draw(_ context: GraphicsContext, size: CGSize, state: DrawState, texts: WaveformTextCache,
+                      peaks: [WaveformBandPathCache.PeakTree]?, start: Double, window: Double, xOf: (Double) -> CGFloat) {
         let end = start + window
         let metrics = state.metrics
         let ruler = metrics.rulerHeight
         context.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: ruler)), with: .color(.black.opacity(0.35)))
-        // 비트 그리드 (rekordbox PQTZ): 창 안의 박만 이진 탐색으로 찾아 돈다.
+        // 비트 그리드 (rekordbox PQTZ): 창 안의 박만 이진 탐색으로 찾아 선을 2개 Path로 묶어 그린다.
         if let grid = state.grid {
             var i = grid.firstIndex(atOrAfter: start)
+            var downbeatLines = Path()
+            var offbeatLines = Path()
             while i < grid.beats.count, grid.beats[i].time <= end {
                 let beat = grid.beats[i]
                 i += 1
                 let x = xOf(beat.time)
-                var line = Path()
-                line.move(to: CGPoint(x: x, y: 0)); line.addLine(to: CGPoint(x: x, y: size.height))
-                let strong = contrast == .increased
-                    ? (beat.isDownbeat ? 0.8 : 0.5)
-                    : state.gridEditing ? (beat.isDownbeat ? 0.55 : 0.22) : (beat.isDownbeat ? 0.22 : 0.07)
-                context.stroke(line, with: .color((state.gridEditing ? Palette.mid : .white).opacity(strong)),
-                               lineWidth: beat.isDownbeat && state.gridEditing ? 1.5 : 1)
+                if beat.isDownbeat {
+                    downbeatLines.move(to: CGPoint(x: x, y: 0)); downbeatLines.addLine(to: CGPoint(x: x, y: size.height))
+                } else {
+                    offbeatLines.move(to: CGPoint(x: x, y: 0)); offbeatLines.addLine(to: CGPoint(x: x, y: size.height))
+                }
                 let beatWidth = size.width / window * 60 / max(beat.bpm, 1)
                 if state.gridEditing,
                    BeatRulerLabel.showsBeatNumber(isDownbeat: beat.isDownbeat, beatWidth: beatWidth, charWidth: metrics.charWidth) {
@@ -233,23 +238,44 @@ struct ZoomWaveformView: View {
                                  at: CGPoint(x: x + 3, y: ruler / 2), anchor: .leading)
                 }
             }
+            let baseColor = state.gridEditing ? Palette.mid : .white
+            let downAlpha = contrast == .increased ? 0.8 : (state.gridEditing ? 0.55 : 0.22)
+            let offAlpha = contrast == .increased ? 0.5 : (state.gridEditing ? 0.22 : 0.07)
+            if !offbeatLines.isEmpty {
+                context.stroke(offbeatLines, with: .color(baseColor.opacity(offAlpha)), lineWidth: 1)
+            }
+            if !downbeatLines.isEmpty {
+                context.stroke(downbeatLines, with: .color(baseColor.opacity(downAlpha)), lineWidth: state.gridEditing ? 1.5 : 1)
+            }
         }
-        // 그리드가 없는 곡: 적용 전 추정 박을 점선으로 미리 보여 준다.
+        // 그리드가 없는 곡: 적용 전 추정 박을 점선으로 미리 보여 준다(2개 Path로 묶어 그린다).
         if let preview = state.previewGrid {
             var i = preview.firstIndex(atOrAfter: start)
+            var downbeatLines = Path()
+            var offbeatLines = Path()
             while i < preview.beats.count, preview.beats[i].time <= end {
                 let beat = preview.beats[i]
                 i += 1
-                var line = Path()
-                line.move(to: CGPoint(x: xOf(beat.time), y: 0)); line.addLine(to: CGPoint(x: xOf(beat.time), y: size.height))
-                context.stroke(line, with: .color(Palette.suggestion.opacity(contrast == .increased ? (beat.isDownbeat ? 1 : 0.7) : (beat.isDownbeat ? 0.6 : 0.25))),
-                               style: StrokeStyle(lineWidth: beat.isDownbeat ? 1.5 : 1, dash: [3, 4]))
+                let x = xOf(beat.time)
+                if beat.isDownbeat {
+                    downbeatLines.move(to: CGPoint(x: x, y: 0)); downbeatLines.addLine(to: CGPoint(x: x, y: size.height))
+                } else {
+                    offbeatLines.move(to: CGPoint(x: x, y: 0)); offbeatLines.addLine(to: CGPoint(x: x, y: size.height))
+                }
+            }
+            if !offbeatLines.isEmpty {
+                context.stroke(offbeatLines, with: .color(Palette.suggestion.opacity(contrast == .increased ? 0.7 : 0.25)),
+                               style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+            }
+            if !downbeatLines.isEmpty {
+                context.stroke(downbeatLines, with: .color(Palette.suggestion.opacity(contrast == .increased ? 1 : 0.6)),
+                               style: StrokeStyle(lineWidth: 1.5, dash: [3, 4]))
             }
         }
         if !PerfProbe.skipBands {
             let rect = CGRect(x: 0, y: 16, width: size.width, height: size.height - 34)
             if state.waveformColorMode == .threeBand, let waveform = state.waveform {
-                drawBands(context, waveform: waveform, from: start - state.audioOffset, to: end - state.audioOffset, in: rect)
+                drawBands(context, waveform: waveform, from: start - state.audioOffset, to: end - state.audioOffset, in: rect, peaks: peaks)
             } else {
                 state.colorWaveform?.draw(context, from: start, to: end, in: rect)
             }

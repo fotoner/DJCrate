@@ -45,7 +45,7 @@ LEAKS = {
 CANCELLATIONS = {"term", "int", "int-group"}
 DEBUG = "build --build-tests --enable-code-coverage"
 RELEASE = "build -c release --product DJCrate"
-TRANSLATIONS = "scripts/i18n.swift check --enable-code-coverage"
+TRANSLATIONS = "scripts/i18n.swift check --enable-code-coverage --skip-build"
 TEST = "test --skip-build --enable-code-coverage"
 QUICK = TEST + " --filter SampleTests"
 STRESS = TEST + " --filter CipherColdOpenTests"
@@ -114,13 +114,19 @@ PREPARE_TARGETS = [
 SQLCIPHER_PRODUCT = {"product": ["SQLCipher", "SQLCipher.swift", None, None]}
 
 
+_IMPORT_RULES_CACHE = None
+
+
 def import_rules():
     """실제 check-imports.py의 예외 목록(합성 저장소의 자리 채움에 쓴다)"""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("check_imports", IMPORTS)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    global _IMPORT_RULES_CACHE
+    if _IMPORT_RULES_CACHE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_imports", IMPORTS)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _IMPORT_RULES_CACHE = module
+    return _IMPORT_RULES_CACHE
 
 
 def package_dump(targets):
@@ -3115,7 +3121,27 @@ runs = [run for run in runs if selected(run[0])]
 if not runs:
     print(f"고른 경우가 없습니다: {ONLY}")
     sys.exit(2)
-failures = sum(attempt(name, check, *arguments) for name, check, arguments in runs)
+def run_one(entry):
+    name, check, arguments = entry
+    try:
+        check(*arguments)
+        return (0, f"✔ {name}")
+    except (AssertionError, OSError, UnicodeError, ValueError, KeyError, re.error, StopIteration,
+            subprocess.SubprocessError) as error:
+        return (1, f"✘ {name}: {error}")
+
+
+if len(runs) > 1:
+    import concurrent.futures
+    import_rules()  # 스레드 시작 전에 캐시를 한 번 채운다
+    workers = min(len(runs), max(2, os.cpu_count() or 4))
+    failures = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for failed, line in pool.map(run_one, runs):
+            print(line)
+            failures += failed
+else:
+    failures = sum(attempt(name, check, *arguments) for name, check, arguments in runs)
 total = len(runs)
 print(f"검사 스크립트 회귀: {total}개 중 {total - failures}개 통과")
 sys.exit(bool(failures))

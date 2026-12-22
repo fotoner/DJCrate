@@ -34,12 +34,43 @@ struct CacheLocationTests {
         let scene = try scene()
         defer { try? FileManager.default.removeItem(at: scene.root) }
         let wav = try AudioFixture.wav(seconds: 2, in: scene.audio)
-        _ = try WaveformCache.load(fileAt: wav, key: "synthetic-uuid", paths: scene.paths)
-        #expect(files(under: scene.home).map { $0.hasPrefix("waveforms/synthetic-uuid-") && $0.hasSuffix(".json") } == [true])
+        let first = try WaveformCache.load(fileAt: wav, key: "synthetic-uuid", paths: scene.paths)
+        #expect(files(under: scene.home).map { $0.hasPrefix("waveforms/synthetic-uuid-") && $0.hasSuffix(".bin") } == [true])
         #expect(!FileManager.default.fileExists(atPath: scene.support.path), "사용자 폴더 자리에는 폴더조차 생기지 않는다")
-        // 같은 곳에서 다시 읽는다
+        // 같은 곳에서 다시 읽는다(이진 캐시 원형 일치)
         let cached = try WaveformCache.load(fileAt: wav, key: "synthetic-uuid", paths: scene.paths)
-        #expect(cached.count > 0)
+        #expect(cached.count > 0 && cached.rate == first.rate && cached.duration == first.duration
+                && cached.low == first.low && cached.mid == first.mid && cached.high == first.high)
+    }
+
+    @Test func 기존_JSON_파형_캐시도_읽고_이진으로_올린다() throws {
+        let scene = try scene()
+        defer { try? FileManager.default.removeItem(at: scene.root) }
+        let wav = try AudioFixture.wav(seconds: 1, in: scene.audio)
+        let legacy = Waveform(rate: 150, duration: 1, low: [1, 2, 3], mid: [4, 5, 6], high: [7, 8, 9])
+        let dir = scene.paths.waveforms
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stem = "legacy-\(PartAnalyzer.fileStamp(wav))"
+        try JSONEncoder().encode(legacy).write(to: dir.appending(path: "\(stem).json"))
+        let loaded = try WaveformCache.load(fileAt: wav, key: "legacy", paths: scene.paths)
+        #expect(loaded.rate == legacy.rate && loaded.duration == legacy.duration
+                && loaded.low == legacy.low && loaded.mid == legacy.mid && loaded.high == legacy.high)
+        #expect(FileManager.default.fileExists(atPath: dir.appending(path: "\(stem).bin").path))
+    }
+
+    /// JSON 캐시는 NaN·무한대를 거부했다. 이진 캐시도 그런 값은 버리고 다시 분석한다(그릴 때 `Int` 변환에서 멈추지 않게).
+    @Test func 유한하지_않은_값이_든_이진_파형_캐시는_버리고_다시_분석한다() throws {
+        let scene = try scene()
+        defer { try? FileManager.default.removeItem(at: scene.root) }
+        let wav = try AudioFixture.wav(seconds: 1, in: scene.audio)
+        let dir = scene.paths.waveforms
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let bin = dir.appending(path: "broken-\(PartAnalyzer.fileStamp(wav)).bin")
+        for (rate, duration) in [(Double.nan, 1.0), (.infinity, 1), (150, .nan)] {
+            try WaveformCache.encodeBinary(Waveform(rate: rate, duration: duration, low: [1], mid: [2], high: [3])).write(to: bin)
+            let loaded = try WaveformCache.load(fileAt: wav, key: "broken", paths: scene.paths)
+            #expect(loaded.rate.isFinite && loaded.duration.isFinite && loaded.count > 1, "\(rate) \(duration)")
+        }
     }
 
     @Test func DJC_HOME을_준_실행은_크로마와_그리드_추정_캐시를_analysis_아래에만_쓴다() throws {

@@ -117,11 +117,13 @@ struct AppCommands: Commands {
     }
 
     private func libraryButton(_ action: LibraryMenuAction) -> some View {
-        Button(context.map { action.menuTitle(in: $0.window) } ?? action.title) {
+        // disabledReason이 내부에서 isEnabled를 한 번만 확인해 중복 selectedRows 스캔을 없앤다.
+        let reason = context.flatMap { action.disabledReason(in: $0.window) }
+        return Button(context.map { action.menuTitle(in: $0.window) } ?? action.title) {
             if let context { action.perform(in: context.window, windows: context.windows, reflection: context.reflection) }
         }
         .keyboardShortcut(action.shortcut)
-        .disabled(context.map { !action.isEnabled(in: $0.window) } ?? true)
-        .help(context.flatMap { action.disabledReason(in: $0.window) } ?? action.title)
+        .disabled(context == nil || reason != nil)
+        .help(reason ?? action.title)
     }
 }

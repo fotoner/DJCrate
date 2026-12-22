@@ -9,9 +9,9 @@ struct DeckControlTabs: View {
     let tags: TagEditStore
     @Bindable var deck: DeckModel
     let tabWidth: CGFloat
-    @AppStorage(SettingKeys.deckControlTab.name, store: ViewPreferences.store) private var tabName = SettingKeys.deckControlTab.defaultValue
+    @State private var tabSetting = ObservedSetting(SettingKeys.deckControlTab)
 
-    private var tab: DeckControlTab { DeckControlTab(rawValue: tabName) ?? .cueLoop }
+    private var tab: DeckControlTab { DeckControlTab(rawValue: tabSetting.value) ?? .cueLoop }
     private var tabHeight: CGFloat { TextScale.length(30, scale: textScale) }
 
     private var radius: CGFloat { 6 }
@@ -49,13 +49,13 @@ struct DeckControlTabs: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .onAppear {
-            if tab == .grid { deck.gridEditing = true } else if deck.gridEditing { tabName = DeckControlTab.grid.rawValue }
+            if tab == .grid { deck.gridEditing = true } else if deck.gridEditing { tabSetting.value = DeckControlTab.grid.rawValue }
         }
-        .onChange(of: tabName) { deck.gridEditing = tab == .grid }
+        .onChange(of: tabSetting.value) { deck.gridEditing = tab == .grid }
         // 자가 테스트 등이 편집을 직접 켜고 끄면 탭도 따라간다.
         .onChange(of: deck.gridEditing) { _, editing in
             let target = (editing ? DeckControlTab.grid : .cueLoop).rawValue
-            if tabName != target { tabName = target }
+            if tabSetting.value != target { tabSetting.value = target }
         }
     }
 
@@ -69,7 +69,7 @@ struct DeckControlTabs: View {
 
     private func tabButton(_ item: DeckControlTab) -> some View {
         let selected = tab == item
-        return Button { tabName = item.rawValue } label: {
+        return Button { tabSetting.value = item.rawValue } label: {
             Text(verbatim: item.label)
                 .font(.scaled(size: 11, weight: .heavy, textScale))
                 .lineLimit(1)

@@ -213,6 +213,51 @@ public final class CipherDatabase {
         }
     }
 
+    /// 같은 SQL을 여러 행에 반복 실행할 때 준비·해제 비용을 없애는 재사용 문장.
+    public final class PreparedStatement {
+        private let handle: OpaquePointer
+        private let statement: OpaquePointer
+        private let sql: String
+
+        init(handle: OpaquePointer, sql: String) throws {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw DJCError.queryFailed(sql: sql, message: String(cString: sqlite3_errmsg(handle)))
+            }
+            self.handle = handle
+            self.statement = stmt
+            self.sql = sql
+        }
+
+        deinit { sqlite3_finalize(statement) }
+
+        public func run(_ values: [Value]) throws {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            for (index, value) in values.enumerated() {
+                let position = Int32(index + 1)
+                let result = switch value {
+                case let .text(text): sqlite3_bind_text(statement, position, text, -1, transient)
+                case let .int(number): sqlite3_bind_int64(statement, position, Int64(number))
+                case let .real(number): sqlite3_bind_double(statement, position, number)
+                case .null: sqlite3_bind_null(statement, position)
+                }
+                guard result == SQLITE_OK else {
+                    throw DJCError.queryFailed(sql: sql, message: String(cString: sqlite3_errmsg(handle)))
+                }
+            }
+            guard sqlite3_step(statement) == SQLITE_DONE else {
+                throw DJCError.queryFailed(sql: sql, message: String(cString: sqlite3_errmsg(handle)))
+            }
+        }
+    }
+
+    public func prepare(_ sql: String) throws -> PreparedStatement {
+        guard let handle else { throw DJCError.queryFailed(sql: sql, message: "database closed") }
+        return try PreparedStatement(handle: handle, sql: sql)
+    }
+
     /// 값을 넣어 한 문장을 실행하고 바뀐 행 수를 돌려준다.
     @discardableResult
     public func run(_ sql: String, _ values: [Value]) throws -> Int {

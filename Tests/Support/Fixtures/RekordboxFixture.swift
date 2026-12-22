@@ -227,6 +227,20 @@ public final class RekordboxFixture {
         try body(Session(db: connect(writable: true)))
     }
 
+    /// 연결 하나로 문장 여럿을 한 트랜잭션에 묶어 실행한다(행마다 fsync 비용을 없앤다).
+    public func transaction<T>(_ body: (Session) throws -> T) throws -> T {
+        let session = Session(db: try connect(writable: true))
+        try session.execute("BEGIN")
+        do {
+            let result = try body(session)
+            try session.execute("COMMIT")
+            return result
+        } catch {
+            try? session.execute("ROLLBACK")
+            throw error
+        }
+    }
+
     /// `session`이 연 연결에서 실행하는 문장들(쓰기 연결이라 읽기도 된다)
     public struct Session {
         let db: FixtureConnection
@@ -238,6 +252,10 @@ public final class RekordboxFixture {
             let keys = values.keys.sorted()
             try db.run("INSERT INTO \(table) (\(keys.joined(separator: ", "))) VALUES (\(keys.map { _ in "?" }.joined(separator: ", ")))",
                        keys.map { values[$0]! })
+        }
+
+        public func add(_ track: TrackSpec) throws {
+            try RekordboxFixture.insert(track, into: db)
         }
 
         public func execute(_ sql: String, _ values: [CipherDatabase.Value] = []) throws {
