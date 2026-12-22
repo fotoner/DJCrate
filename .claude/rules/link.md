@@ -44,7 +44,7 @@ CDJ·DJM 네트워크 코드를 고칠 때 지키는 규칙이다. 리뷰는 규
   - `LinkExportServer.swift`의 내부 타깃 import 세 개도 확인한다. `DJLinkExportDBServer`·`DJLinkExportModel`·`DJLinkExportProtocol`이다.
 - **LNK-8** 앱·핵심부는 `DJCDomain.LinkDevice`만 쓴다. `DJCLink.LinkDevice`는 어댑터(`DJCAdapters/Link`)에서 바꾼다.
 
-- DJLinkKit 0.1.6의 파일 범위 제한과 송신 장치 확인은 별개다. dbserver 큐·재생 기록의 송신자와 UDP 장치 알림 주소의 대조는 외부 의존성에서 확인할 사항이다(#282).
+- DJLinkKit 0.1.7의 파일 범위 제한과 송신 장치 확인은 별개다. dbserver 큐·재생 기록의 송신자와 UDP 장치 알림 주소의 대조는 외부 의존성에서 확인할 사항이다(#282).
 
 ## 시험 재료
 

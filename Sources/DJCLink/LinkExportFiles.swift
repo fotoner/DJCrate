@@ -6,6 +6,9 @@ final class LinkExportFiles: Sendable {
     let directory: String
     let tracks: [LinkExportTrack]
     let originalByAlias: [String: String]
+    /// 세션 사본(세 단계 경로) → 플레이어에게 보이는 곡 경로. 원본 확장자를 붙인다.
+    /// CDJ-3000X는 확장자 없는 경로에 READ를 보내지 않았다(#433)
+    let servedByAlias: [String: String]
     let audioPaths: [UInt32: String]
 
     typealias Clone = @Sendable (_ source: Int32, _ destination: String) -> Int32
@@ -49,10 +52,30 @@ final class LinkExportFiles: Sendable {
         self.tracks = tracks
         self.audioPaths = audioPaths
         originalByAlias = Dictionary(uniqueKeysWithValues: copies.map { ($0.value.alias, $0.key) })
+        servedByAlias = Dictionary(uniqueKeysWithValues: copies.values.map {
+            ($0.alias, Self.servedPath($0.alias, ext: ($0.path as NSString).pathExtension))
+        })
         keep = true
     }
 
     deinit { try? FileManager.default.removeItem(atPath: directory) }
+
+    /// 플레이어에게 보이는 곡 경로. 실제 파일은 DJLinkKit `Source.host_file`로 사본을 준다
+    static func servedPath(_ alias: String, ext: String) -> String { ext.isEmpty ? alias : alias + "." + ext }
+
+    /// 플레이어에게 보이는 곡들(경로만 보이는 이름으로 바꾼다)
+    var servedTracks: [LinkExportTrack] {
+        tracks.map { track in
+            var track = track
+            track.path = servedByAlias[track.path] ?? track.path
+            return track
+        }
+    }
+
+    /// 보이는 곡 경로 → 이 Mac에서 읽을 세션 사본(DJLinkKit `Source.host_file`)
+    var hostByServed: [String: String] {
+        Dictionary(servedByAlias.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
+    }
 
     /// 공개 API를 직접 불러도 이 실행의 데이터 폴더·Library를 내어 주지 않는다.
     static func protectedDirectories() -> [String] {
